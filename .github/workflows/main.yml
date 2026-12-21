@@ -21,14 +21,14 @@ jobs:
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
-           cmdline-tools;latest
           distribution: temurin
           java-version: '17'
           cache: gradle
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
-
+        with:
+           cmdline-tools;latest
       - name: Accept Android SDK Licenses
         run: yes | sdkmanager --licenses || true
 
