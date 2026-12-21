@@ -1,0 +1,123 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Private user account profile isolated to the authenticated Google UID.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the profile owner."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Google account display name."
+        },
+        "email": {
+          "type": "string",
+          "description": "Google account email address (private to owner)."
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "Optional Google profile photo HTTPS URL."
+        },
+        "guestIdMigrated": {
+          "type": "string",
+          "description": "Optional local guest ID explicitly migrated by the owner."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "UserCreation": {
+      "title": "User Video Creation",
+      "description": "Saved video generation record scoped strictly under the authenticated owner.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "title": {
+          "type": "string",
+          "description": "Short title or prompt excerpt."
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Generation prompt text."
+        },
+        "modelName": {
+          "type": "string",
+          "description": "Video model name."
+        },
+        "providerName": {
+          "type": "string",
+          "description": "Originating engine or provider."
+        },
+        "aspectRatio": {
+          "type": "string",
+          "description": "Video aspect ratio."
+        },
+        "resolution": {
+          "type": "string",
+          "description": "Video output resolution."
+        },
+        "durationSeconds": {
+          "type": "integer",
+          "description": "Duration in seconds."
+        },
+        "videoUrl": {
+          "type": "string",
+          "description": "Optional remote HTTPS URL for the generated clip."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["guest_migration", "cloud", "local"],
+          "description": "Origin of the saved history entry."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "prompt",
+        "modelName",
+        "providerName",
+        "aspectRatio",
+        "resolution",
+        "durationSeconds",
+        "source",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only Google user profile."
+    },
+    "/users/{userId}/creations/{creationId}": {
+      "schema": { "$ref": "#/entities/UserCreation" },
+      "description": "Owner-only saved video history and explicitly migrated guest creations."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Lufash AI",
+  "description": "Cinematic AI video generation studio with Google Sign-In, guest preview mode, text-to-video, image-to-video, first/last frame interpolation, character reference, and personal creations library.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

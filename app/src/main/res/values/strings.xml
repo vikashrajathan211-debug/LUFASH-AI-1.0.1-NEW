@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">Lufash AI</string>
+    <string name="mobile_only_badge">MOBILE ONLY</string>
+    <string name="zero_server_subtitle">Zero Server</string>
+    <string name="back_content_description">Navigate back</string>
+    <string name="emblem_content_description">Lufash AI Emblem</string>
+    <string name="studio_title">Lufash AI</string>
+    <string name="my_creations">My Creations</string>
+    <string name="local_model_manager">Local Model Manager</string>
+    <string name="device_compatibility">Universal Device Compatibility</string>
+    <string name="mobile_engine_settings">Mobile Engine Settings</string>
+    <string name="sign_in_title">Sign In to Lufash AI</string>
+    <string name="email_verification_title">Email Verification</string>
+    <string name="phone_signin_title">Mobile Number Sign-In</string>
+    <string name="link_phone_title">Link Mobile Number</string>
+    <string name="cinema_mode">Cinema Mode</string>
+    <string name="verify_local_video">Verify Local Video</string>
+    <string name="run_local_check">Run Local Engine Check &amp; Generate</string>
+    <string name="film_studio_title">Lufash AI Film Studio</string>
+</resources>

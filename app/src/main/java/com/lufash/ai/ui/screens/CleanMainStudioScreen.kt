@@ -1,0 +1,863 @@
+package com.lufash.ai.ui.screens
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Collections
+import androidx.compose.material.icons.filled.Hd
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.VideoCameraBack
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.graphics.Color
+import com.google.firebase.auth.FirebaseUser
+import com.lufash.ai.R
+import com.lufash.ai.data.CinemaGearCatalog
+import com.lufash.ai.data.CinemaMountCatalog
+import com.lufash.ai.data.LocalStudioStore
+import com.lufash.ai.filmstudio.model.ConnectionHealth
+import com.lufash.ai.filmstudio.model.FilmStudioSubRoute
+import com.lufash.ai.filmstudio.ui.ConnectionManagementModal
+import com.lufash.ai.filmstudio.viewmodel.FilmStudioViewModel
+import com.lufash.ai.ui.components.AccountCornerMenuButton
+import com.lufash.ai.ui.components.BadgeTone
+import com.lufash.ai.ui.components.BubbleSoundKind
+import com.lufash.ai.ui.components.CollapsibleCinemaCard
+import com.lufash.ai.ui.components.ConnectionCornerMenuButton
+import com.lufash.ai.ui.components.DisconnectConfirmDialog
+import com.lufash.ai.ui.components.GlassButtonVariant
+import com.lufash.ai.ui.components.GlassCard
+import com.lufash.ai.ui.components.GlassCardVariant
+import com.lufash.ai.ui.components.GlassGradientButton
+import com.lufash.ai.ui.components.GlassIconChipButton
+import com.lufash.ai.ui.components.GlassLogoHalo
+import com.lufash.ai.ui.components.GlassTopBar
+import com.lufash.ai.ui.components.LocalBubbleFeedback
+import com.lufash.ai.ui.components.LogoutConfirmDialog
+import com.lufash.ai.ui.components.MainPlatformOption
+import com.lufash.ai.ui.components.MainPlatformSelector
+import com.lufash.ai.ui.components.OmniBubbleUploadFrame
+import com.lufash.ai.ui.components.StatusBadge
+import com.lufash.ai.ui.theme.LufashColors
+import com.lufash.ai.viewmodel.StudioViewModel
+
+private enum class CleanStudioMode { TEXT_TO_VIDEO, OMNI_REFERENCE }
+
+/**
+ * Restored 10-Step Lufash AI Main Generation Screen with balanced normal-sized controls:
+ * 1. Lufash AI Header
+ * 2. Model Selector (arrow dropdown: Server, Mobile, Connect Website)
+ * 3. Generation Mode (Text to Video / Omni Reference)
+ * 4. Select Video Ratio
+ * 5. Select Video Duration / Timer (5s / 8s / 10s)
+ * 6. Select Video Quality
+ * 7. Cinema Camera & Lens Settings (arrow dropdown preserving real product photos & mount checks)
+ * 8. Omni Reference Image Upload (only in Omni Reference mode)
+ * 9. Write Your Prompt (multiline + Clear Prompt only)
+ * 10. Generate Video
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun CleanMainStudioScreen(
+    localStore: LocalStudioStore,
+    studioViewModel: StudioViewModel,
+    filmViewModel: FilmStudioViewModel,
+    firebaseUser: FirebaseUser?,
+    onTriggerGoogleSignIn: () -> Unit,
+    onOpenWelcomeLogin: () -> Unit,
+    onLogoutConfirmed: () -> Unit,
+    onOpenDeviceCompatibility: () -> Unit,
+    onOpenFilmStudioConnection: () -> Unit,
+    onOpenFilmStudioLibrary: () -> Unit,
+    onOpenFilmStudioResult: () -> Unit,
+) {
+    val bubble = LocalBubbleFeedback.current
+    val filmState by filmViewModel.uiState.collectAsStateWithLifecycle()
+    val studioState by studioViewModel.uiState.collectAsStateWithLifecycle()
+
+    val connected = filmState.connection != null && filmState.connection?.health == ConnectionHealth.CONNECTED
+    val selectedModel = filmState.selectedModel
+
+    // Restore persistent selected platform across restarts — never resets or disconnects automatically.
+    var selectedPlatform by remember {
+        val savedName = localStore.getSelectedPlatformName()
+        val restored = MainPlatformOption.entries.firstOrNull { it.name == savedName }
+        mutableStateOf(
+            restored ?: if (connected) MainPlatformOption.CONNECT_WEBSITE else MainPlatformOption.MOBILE
+        )
+    }
+    var mode by remember { mutableStateOf(CleanStudioMode.TEXT_TO_VIDEO) }
+    var selectedCameraId by remember { mutableStateOf("arri_alexa_35") }
+    var selectedLensId by remember { mutableStateOf("arri_signature_prime") }
+    var previewRatio by remember { mutableStateOf("16:9") }
+    var previewDuration by remember { mutableStateOf(5) }
+    var previewQuality by remember { mutableStateOf("720p") }
+    var showDisconnectConfirm by remember { mutableStateOf(false) }
+    var showLogoutConfirm by remember { mutableStateOf(false) }
+
+    // Open Result player automatically when a real connected provider job completes.
+    LaunchedEffect(filmState.subRoute) {
+        if (filmState.subRoute == FilmStudioSubRoute.RESULT && filmState.resultJob != null) {
+            onOpenFilmStudioResult()
+        }
+    }
+
+    val isUsingConnectedProvider = selectedPlatform == MainPlatformOption.CONNECT_WEBSITE && connected
+    val supportedRatios = remember(isUsingConnectedProvider, selectedModel) {
+        if (isUsingConnectedProvider && !selectedModel?.supportedAspectRatios.isNullOrEmpty()) {
+            selectedModel!!.supportedAspectRatios
+        } else {
+            listOf("16:9", "9:16", "1:1")
+        }
+    }
+    val supportedQualities = remember(isUsingConnectedProvider, selectedModel) {
+        if (isUsingConnectedProvider && !selectedModel?.supportedResolutions.isNullOrEmpty()) {
+            selectedModel!!.supportedResolutions
+        } else {
+            listOf("480p", "720p", "1080p")
+        }
+    }
+    val durationChoices = listOf(5, 8, 10)
+    val modelDurations = if (isUsingConnectedProvider) selectedModel?.supportedDurationsSeconds.orEmpty() else durationChoices
+
+    val activeRatio = if (isUsingConnectedProvider) filmState.selectedAspectRatio.ifBlank { supportedRatios.first() } else previewRatio
+    val activeDuration = if (isUsingConnectedProvider) filmState.selectedDuration ?: durationChoices.first() else previewDuration
+    val activeQuality = if (isUsingConnectedProvider) filmState.selectedResolution.ifBlank { supportedQualities.first() } else previewQuality
+
+    val activeCamera = CinemaGearCatalog.CAMERAS.firstOrNull { it.id == selectedCameraId } ?: CinemaGearCatalog.CAMERAS.first()
+    val activeLens = CinemaGearCatalog.LENSES.firstOrNull { it.id == selectedLensId } ?: CinemaGearCatalog.LENSES.first()
+
+    val maxRefImages = if (isUsingConnectedProvider) selectedModel?.maxReferenceImages ?: 0 else 1
+    val pickMultiRef = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(maxItems = maxRefImages.coerceIn(2, 10))
+    ) { uris ->
+        if (uris.isNotEmpty()) filmViewModel.addReferenceImages(uris)
+    }
+    val pickSingleRef = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) filmViewModel.addReferenceImages(listOf(uri))
+    }
+
+    val isGenerating = filmState.activeJob != null
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // 1. LUFASH AI HEADER
+        GlassTopBar(modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
+            GlassLogoHalo(size = 36.dp, spin = isGenerating)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.studio_title),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = LufashColors.InkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            val isGoogle = firebaseUser != null
+            val accountTitle = if (isGoogle) {
+                firebaseUser.displayName?.takeIf { it.isNotBlank() } ?: "Google Account"
+            } else {
+                "Guest Session"
+            }
+            val accountSubtitle = if (isGoogle) {
+                firebaseUser.email?.takeIf { it.isNotBlank() } ?: "Signed in with Google"
+            } else {
+                "ID: ${localStore.formatShortGuestId(localStore.getOrCreateGuestId())}"
+            }
+            AccountCornerMenuButton(
+                loginTypeLabel = accountTitle,
+                sessionSubtitle = accountSubtitle,
+                isGoogleAccount = isGoogle,
+                photoUrl = firebaseUser?.photoUrl?.toString(),
+                onTriggerGoogleSignIn = onTriggerGoogleSignIn,
+                onOpenAccountSettings = onOpenWelcomeLogin,
+                onOpenDeviceCompatibility = onOpenDeviceCompatibility,
+                onRequestLogout = { showLogoutConfirm = true },
+            )
+            GlassIconChipButton(
+                onClick = onOpenFilmStudioLibrary,
+                contentDescription = "Library",
+                tint = LufashColors.AccentLavender,
+                modifier = Modifier.testTag("main_library_button"),
+            ) {
+                Icon(Icons.Filled.Collections, contentDescription = null, modifier = Modifier.size(18.dp))
+            }
+            val connHealth = when (selectedPlatform) {
+                MainPlatformOption.CONNECT_WEBSITE -> filmState.connection?.health ?: ConnectionHealth.DISCONNECTED
+                MainPlatformOption.SERVER -> if (localStore.isServerDisconnectedByUser()) ConnectionHealth.DISCONNECTED else ConnectionHealth.ISSUE
+                MainPlatformOption.MOBILE -> ConnectionHealth.CONNECTED
+            }
+            val connProviderName = when (selectedPlatform) {
+                MainPlatformOption.CONNECT_WEBSITE -> filmState.connection?.providerName ?: "No Provider Connected"
+                MainPlatformOption.SERVER -> localStore.getServerConfigLabel()
+                MainPlatformOption.MOBILE -> "On-Device Mobile Check"
+            }
+            val connStatusLabel = when (selectedPlatform) {
+                MainPlatformOption.CONNECT_WEBSITE -> filmState.connection?.health?.name ?: "DISCONNECTED"
+                MainPlatformOption.SERVER -> if (localStore.isServerDisconnectedByUser()) "DISCONNECTED" else "OFFLINE"
+                MainPlatformOption.MOBILE -> "LOCAL READY"
+            }
+            ConnectionCornerMenuButton(
+                health = connHealth,
+                providerName = connProviderName,
+                statusLabel = connStatusLabel,
+                canRefresh = filmState.connection != null,
+                canDisconnect = (selectedPlatform == MainPlatformOption.CONNECT_WEBSITE && filmState.connection != null) ||
+                    (selectedPlatform == MainPlatformOption.SERVER && !localStore.isServerDisconnectedByUser()),
+                onManageConnection = {
+                    if (filmState.connection == null) {
+                        selectedPlatform = MainPlatformOption.CONNECT_WEBSITE
+                        localStore.setSelectedPlatformName(MainPlatformOption.CONNECT_WEBSITE.name)
+                        onOpenFilmStudioConnection()
+                    } else {
+                        filmViewModel.toggleConnectionSheet(true)
+                    }
+                },
+                onRefreshModels = { filmViewModel.reconnectSavedConnection() },
+                onRequestDisconnect = { showDisconnectConfirm = true },
+            )
+        }
+
+        // Balanced Scrollable 10-Step Studio Content
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.navigationBars),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 680.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // 2. MODEL SELECTOR (expandable arrow dropdown: Server, Mobile, Connect Website)
+                MainPlatformSelector(
+                    selectedPlatform = selectedPlatform,
+                    onSelectPlatform = { next ->
+                        selectedPlatform = next
+                        localStore.setSelectedPlatformName(next.name)
+                    },
+                    deviceReport = studioState.compatibilityReport,
+                    filmState = filmState,
+                    filmViewModel = filmViewModel,
+                    onOpenDeviceCompatibility = onOpenDeviceCompatibility,
+                    onOpenManageConnection = { filmViewModel.toggleConnectionSheet(true) },
+                    onRequestDisconnect = { showDisconnectConfirm = true },
+                )
+
+                // 3. GENERATION MODE (Text to Video / Omni Reference)
+                GlassCard(
+                    cornerRadius = 18.dp,
+                    contentPadding = PaddingValues(5.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ModePill(
+                            label = "Text to Video",
+                            selected = mode == CleanStudioMode.TEXT_TO_VIDEO,
+                            onClick = {
+                                mode = CleanStudioMode.TEXT_TO_VIDEO
+                                filmViewModel.setGenerationMode("TEXT_TO_VIDEO")
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("clean_mode_t2v"),
+                        )
+                        ModePill(
+                            label = "Omni Reference",
+                            selected = mode == CleanStudioMode.OMNI_REFERENCE,
+                            onClick = {
+                                mode = CleanStudioMode.OMNI_REFERENCE
+                                filmViewModel.setGenerationMode("IMAGE_TO_VIDEO")
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("clean_mode_omni"),
+                        )
+                    }
+                }
+
+                // 4. SELECT VIDEO RATIO
+                GlassCard(cornerRadius = 18.dp, contentPadding = PaddingValues(14.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(Icons.Filled.AspectRatio, contentDescription = null, tint = LufashColors.AccentBlueSoft, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "Select Video Ratio",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = LufashColors.InkPrimary,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        supportedRatios.forEach { ratio ->
+                            CompactOptionChip(
+                                title = ratio,
+                                selected = activeRatio == ratio,
+                                enabled = true,
+                                onClick = {
+                                    previewRatio = ratio
+                                    filmViewModel.selectAspectRatio(ratio)
+                                },
+                                modifier = Modifier.testTag("clean_ratio_$ratio"),
+                            )
+                        }
+                    }
+                }
+
+                // 5. SELECT VIDEO DURATION / TIMER (5s / 8s / 10s — compact balanced buttons)
+                GlassCard(cornerRadius = 18.dp, contentPadding = PaddingValues(14.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(Icons.Filled.Schedule, contentDescription = null, tint = LufashColors.AccentViolet, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "Select Video Duration",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = LufashColors.InkPrimary,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        durationChoices.forEach { sec ->
+                            val supported = !isUsingConnectedProvider || modelDurations.isEmpty() || sec in modelDurations
+                            CompactOptionChip(
+                                title = "$sec seconds",
+                                selected = activeDuration == sec && supported,
+                                enabled = supported,
+                                onClick = {
+                                    previewDuration = sec
+                                    filmViewModel.selectDuration(sec)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("clean_duration_$sec"),
+                            )
+                        }
+                    }
+                }
+
+                // 6. SELECT VIDEO QUALITY
+                GlassCard(cornerRadius = 18.dp, contentPadding = PaddingValues(14.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(Icons.Filled.Hd, contentDescription = null, tint = LufashColors.AccentPink, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "Select Video Quality",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = LufashColors.InkPrimary,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        supportedQualities.forEach { quality ->
+                            CompactOptionChip(
+                                title = quality,
+                                selected = activeQuality == quality,
+                                enabled = true,
+                                onClick = {
+                                    previewQuality = quality
+                                    filmViewModel.selectResolution(quality)
+                                },
+                                modifier = Modifier.testTag("clean_quality_$quality"),
+                            )
+                        }
+                    }
+                }
+
+                // 7. CINEMA CAMERA & LENS SETTINGS (expandable arrow dropdown preserving all 22 real photos)
+                CollapsibleCinemaCard(
+                    selectedCameraId = selectedCameraId,
+                    selectedLensId = selectedLensId,
+                    onSelectCamera = { cam ->
+                        selectedCameraId = cam.id
+                        val curLens = CinemaGearCatalog.LENSES.firstOrNull { it.id == selectedLensId }
+                        if (curLens == null || !CinemaMountCatalog.isCompatible(cam, curLens)) {
+                            CinemaMountCatalog.firstCompatibleLens(cam, CinemaGearCatalog.LENSES)?.let {
+                                selectedLensId = it.id
+                            }
+                        }
+                    },
+                    onSelectLens = { lens ->
+                        selectedLensId = lens.id
+                    },
+                )
+
+                // 8. OMNI REFERENCE IMAGE UPLOAD — ONLY when Omni Reference is selected
+                AnimatedVisibility(
+                    visible = mode == CleanStudioMode.OMNI_REFERENCE,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
+                    OmniBubbleUploadFrame(
+                        images = filmState.referenceImages,
+                        maxImages = if (isUsingConnectedProvider) selectedModel?.maxReferenceImages else 1,
+                        isModelConnected = isUsingConnectedProvider,
+                        onPickImages = {
+                            val req = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            if (maxRefImages > 1) pickMultiRef.launch(req) else pickSingleRef.launch(req)
+                        },
+                        onRemoveImage = { filmViewModel.removeReferenceImage(it) },
+                    )
+                }
+
+                // 9. WRITE YOUR PROMPT (balanced multiline input + Clear Prompt only)
+                GlassCard(cornerRadius = 18.dp, contentPadding = PaddingValues(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Write Your Prompt",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = LufashColors.InkPrimary,
+                        )
+                        if (filmState.mainPrompt.isNotEmpty()) {
+                            GlassGradientButton(
+                                onClick = { filmViewModel.clearPrompt() },
+                                variant = GlassButtonVariant.Subtle,
+                                minHeight = 48.dp,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("clean_clear_prompt_button"),
+                            ) {
+                                Icon(Icons.Filled.Clear, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Text("Clear Prompt", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = filmState.mainPrompt,
+                        onValueChange = { filmViewModel.updatePrompt(it) },
+                        placeholder = {
+                            Text(
+                                text = "Describe your cinematic scene, lighting, subject, movement, and mood...",
+                                color = LufashColors.InkMuted,
+                            )
+                        },
+                        minLines = 3,
+                        maxLines = 6,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = LufashColors.InkPrimary,
+                            unfocusedTextColor = LufashColors.InkPrimary,
+                            focusedPlaceholderColor = LufashColors.InkMuted,
+                            unfocusedPlaceholderColor = LufashColors.InkMuted,
+                            cursorColor = LufashColors.AccentPink,
+                            focusedBorderColor = LufashColors.AccentPink,
+                            unfocusedBorderColor = LufashColors.AccentBorderIndigo,
+                            focusedContainerColor = LufashColors.GlassCool.copy(alpha = 0.72f),
+                            unfocusedContainerColor = LufashColors.GlassPearl.copy(alpha = 0.62f),
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("clean_prompt_input"),
+                    )
+                }
+
+                // Live remote job polling banner (only when genuinely polling an API job)
+                val activeJob = filmState.activeJob
+                if (activeJob != null) {
+                    GlassCard(variant = GlassCardVariant.Active, contentPadding = PaddingValues(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = activeJob.statusDetail.ifBlank { "Processing on ${activeJob.providerName}…" },
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = LufashColors.InkPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            StatusBadge(text = activeJob.status.name, tone = BadgeTone.Info, showDot = true)
+                        }
+                        if (activeJob.remoteJobId.isNotBlank()) {
+                            Text(
+                                text = "Job ID: ${activeJob.remoteJobId}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LufashColors.InkMuted,
+                            )
+                        }
+                        if (activeJob.providerProgressPercent != null) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            LinearProgressIndicator(
+                                progress = { (activeJob.providerProgressPercent / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp),
+                                color = LufashColors.AccentViolet,
+                                trackColor = LufashColors.SlateBorder,
+                            )
+                        }
+                    }
+                }
+
+                if (!filmState.generationError.isNullOrBlank()) {
+                    GlassCard(variant = GlassCardVariant.Error, contentPadding = PaddingValues(12.dp)) {
+                        Text(
+                            text = filmState.generationError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LufashColors.StatusError,
+                        )
+                    }
+                }
+
+                // 10. GENERATE VIDEO (balanced glossy 3D Liquid Glass button)
+                val genInteraction = remember { MutableInteractionSource() }
+                val genPressed by genInteraction.collectIsPressedAsState()
+                val genScale by animateFloatAsState(
+                    targetValue = if (genPressed) 0.985f else 1f,
+                    animationSpec = spring(stiffness = 460f),
+                    label = "generate_btn_scale",
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .scale(genScale)
+                        .shadow(
+                            elevation = 10.dp,
+                            shape = RoundedCornerShape(16.dp),
+                            ambientColor = LufashColors.CardGlow,
+                            spotColor = LufashColors.AccentViolet.copy(alpha = 0.4f),
+                        )
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    LufashColors.AccentRoyalPurple,
+                                    LufashColors.AccentViolet,
+                                    LufashColors.AccentPink,
+                                )
+                            )
+                        )
+                        .border(1.3.dp, LufashColors.GlassWhite.copy(alpha = 0.68f), RoundedCornerShape(16.dp))
+                        .clickable(
+                            enabled = !isGenerating,
+                            interactionSource = genInteraction,
+                            indication = ripple(color = LufashColors.GlassWhite.copy(alpha = 0.30f)),
+                            onClick = {
+                                bubble?.playSound(BubbleSoundKind.PRIMARY)
+                                when (selectedPlatform) {
+                                    MainPlatformOption.SERVER -> {
+                                        filmViewModel.showToast("Lufash Server backend is not configured in this standalone Android build. Select Connect Website to use a real provider API.")
+                                    }
+                                    MainPlatformOption.MOBILE -> {
+                                        studioViewModel.startLocalPreflightPipeline()
+                                    }
+                                    MainPlatformOption.CONNECT_WEBSITE -> {
+                                        if (!connected) {
+                                            filmViewModel.showToast("Connect an official video API first to generate real videos.")
+                                            onOpenFilmStudioConnection()
+                                            return@clickable
+                                        }
+                                        filmViewModel.updateCameraMovement(
+                                            "Shot direction: ${activeCamera.brand} ${activeCamera.model} with ${activeLens.brand} ${activeLens.model} lens look"
+                                        )
+                                        filmViewModel.generateCinematicVideo()
+                                    }
+                                }
+                            },
+                        )
+                        .padding(vertical = 13.dp)
+                        .testTag("clean_generate_video_button"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (isGenerating) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = LufashColors.GlassWhite,
+                                strokeWidth = 2.dp,
+                            )
+                            Text(
+                                text = "Generating Video…",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = LufashColors.GlassWhite,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.VideoCameraBack,
+                                contentDescription = null,
+                                tint = LufashColors.GlassWhite,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = "Generate Video",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.3.sp,
+                                ),
+                                color = LufashColors.GlassWhite,
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+        }
+    }
+
+    if (filmState.showConnectionSheet) {
+        ConnectionManagementModal(
+            connection = filmState.connection,
+            onDismiss = { filmViewModel.toggleConnectionSheet(false) },
+            onReconnect = {
+                filmViewModel.reconnectSavedConnection()
+                onOpenFilmStudioConnection()
+            },
+            onChangeWebsite = {
+                filmViewModel.openChangeWebsite()
+                onOpenFilmStudioConnection()
+            },
+            onUpdateApiKey = {
+                filmViewModel.openChangeWebsite()
+                onOpenFilmStudioConnection()
+            },
+            onDisconnect = {
+                filmViewModel.toggleConnectionSheet(false)
+                showDisconnectConfirm = true
+            },
+        )
+    }
+
+    if (showDisconnectConfirm) {
+        val isServerTarget = selectedPlatform == MainPlatformOption.SERVER && filmState.connection == null
+        val targetName = if (isServerTarget) "Lufash Server Version" else (filmState.connection?.providerName ?: "Provider")
+        val detail = if (isServerTarget) {
+            "This marks the saved Lufash Server configuration as disconnected on this device until you reconnect."
+        } else {
+            "Disconnecting will remove the saved connection to $targetName and wipe its encrypted API key from Android Keystore. You can reconnect anytime."
+        }
+        DisconnectConfirmDialog(
+            targetName = targetName,
+            detailText = detail,
+            onConfirm = {
+                showDisconnectConfirm = false
+                if (isServerTarget) {
+                    localStore.setServerDisconnectedByUser(true)
+                    filmViewModel.showToast("Lufash Server marked disconnected.")
+                } else {
+                    filmViewModel.disconnect()
+                }
+            },
+            onDismiss = { showDisconnectConfirm = false },
+        )
+    }
+
+    if (showLogoutConfirm) {
+        val logoutLabel = if (firebaseUser != null) {
+            "Google Account · ${firebaseUser.email?.takeIf { it.isNotBlank() } ?: firebaseUser.displayName.orEmpty()}"
+        } else {
+            "Guest Session · ${localStore.formatShortGuestId(localStore.getOrCreateGuestId())}"
+        }
+        LogoutConfirmDialog(
+            sessionLabel = logoutLabel,
+            onConfirm = {
+                showLogoutConfirm = false
+                onLogoutConfirmed()
+            },
+            onDismiss = { showLogoutConfirm = false },
+        )
+    }
+}
+
+@Composable
+private fun ModePill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bubble = LocalBubbleFeedback.current
+    val bgBrush = if (selected) {
+        Brush.horizontalGradient(
+            listOf(LufashColors.AccentRoyalPurple, LufashColors.AccentViolet, LufashColors.AccentPink)
+        )
+    } else {
+        Brush.linearGradient(
+            listOf(Color(0xA63C1668), Color(0x9E2B0F4F))
+        )
+    }
+    val textColor by animateColorAsState(
+        targetValue = if (selected) LufashColors.GlassWhite else LufashColors.InkSecondary,
+        label = "mode_pill_text",
+    )
+    Box(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(13.dp))
+            .background(bgBrush)
+            .border(
+                1.2.dp,
+                if (selected) LufashColors.GlassWhite.copy(alpha = 0.65f) else LufashColors.SlateBorder,
+                RoundedCornerShape(13.dp),
+            )
+            .clickable {
+                bubble?.playSound(BubbleSoundKind.SELECT)
+                onClick()
+            }
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontSize = 12.sp),
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun CompactOptionChip(
+    title: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bubble = LocalBubbleFeedback.current
+    val shape = RoundedCornerShape(12.dp)
+    val bg = when {
+        !enabled -> Brush.linearGradient(listOf(LufashColors.DisabledSurface, LufashColors.SlateSurface))
+        selected -> Brush.horizontalGradient(
+            listOf(LufashColors.AccentRoyalPurple, LufashColors.AccentViolet, LufashColors.AccentPink)
+        )
+        else -> Brush.linearGradient(
+            listOf(Color(0xB33F186C), Color(0xA62D0F52))
+        )
+    }
+    Box(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .alpha(if (enabled) 1f else 0.45f)
+            .shadow(
+                elevation = if (selected) 8.dp else 2.dp,
+                shape = shape,
+                ambientColor = if (selected) LufashColors.CardGlow else LufashColors.CardShadow,
+            )
+            .clip(shape)
+            .background(bg, shape)
+            .border(
+                BorderStroke(
+                    width = if (selected) 1.5.dp else 1.dp,
+                    brush = if (selected) {
+                        Brush.linearGradient(listOf(LufashColors.GlassWhite.copy(alpha = 0.72f), LufashColors.AccentPinkSoft))
+                    } else {
+                        Brush.linearGradient(listOf(LufashColors.SlateBorder, LufashColors.SlateBorder))
+                    },
+                ),
+                shape,
+            )
+            .clickable(enabled = enabled) {
+                bubble?.playSound(BubbleSoundKind.SELECT)
+                onClick()
+            }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+            color = if (selected) LufashColors.GlassWhite else LufashColors.InkPrimary,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
