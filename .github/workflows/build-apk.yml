@@ -23,6 +23,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+  ANDROID_HOME: /usr/local/lib/android/sdk
   EXPECTED_APPLICATION_ID: "com.aistudio.lufashai.kxqmzp"
   COMPILE_SDK_VERSION: "36"
   BUILD_TOOLS_VERSION: "36.0.0"
@@ -53,13 +55,40 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
+      - name: Set up Android SDK command-line tools
         uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools"
 
-      - name: Install Android SDK Platform 36 and Build Tools
+      - name: Verify SDK Manager, accept licenses, and install required SDK 36 packages
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platform-tools" "platforms;android-${COMPILE_SDK_VERSION}" "build-tools;${BUILD_TOOLS_VERSION}"
+          echo "Using ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          echo "Using ANDROID_HOME=$ANDROID_HOME"
+          test "$ANDROID_SDK_ROOT" = "$ANDROID_HOME"
+
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager || true)"
+          fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "::error::Android sdkmanager / command-line tools not found under $ANDROID_SDK_ROOT."
+            exit 1
+          fi
+          echo "Verified sdkmanager at: $SDKMANAGER"
+
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" --licenses > /dev/null
+          LICENSE_RC="${PIPESTATUS[1]}"
+          set -o pipefail
+          if [ "$LICENSE_RC" -ne 0 ]; then
+            echo "::error::Failed to accept Android SDK licenses (exit code $LICENSE_RC)."
+            exit "$LICENSE_RC"
+          fi
+
+          "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-${COMPILE_SDK_VERSION}" \
+            "build-tools;${BUILD_TOOLS_VERSION}"
 
       - name: Configure Gradle caching
         uses: gradle/actions/setup-gradle@v4
@@ -130,10 +159,9 @@ jobs:
           elements = meta.get("elements", [{}])
           print(f"Verified APK applicationId={actual}, versionName={elements[0].get('versionName')}, versionCode={elements[0].get('versionCode')}")
           PY
-          APKSIGNER="${ANDROID_HOME}/build-tools/${BUILD_TOOLS_VERSION}/apksigner"
-          if [ -x "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --verbose "$APK"
-          fi
+          APKSIGNER="$ANDROID_SDK_ROOT/build-tools/${BUILD_TOOLS_VERSION}/apksigner"
+          test -x "$APKSIGNER"
+          "$APKSIGNER" verify --verbose "$APK"
           ls -lh "$APK"
           sha256sum "$APK"
 
@@ -182,13 +210,40 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
+      - name: Set up Android SDK command-line tools
         uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools"
 
-      - name: Install Android SDK Platform 36 and Build Tools
+      - name: Verify SDK Manager, accept licenses, and install required SDK 36 packages
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platform-tools" "platforms;android-${COMPILE_SDK_VERSION}" "build-tools;${BUILD_TOOLS_VERSION}"
+          echo "Using ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          echo "Using ANDROID_HOME=$ANDROID_HOME"
+          test "$ANDROID_SDK_ROOT" = "$ANDROID_HOME"
+
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager || true)"
+          fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "::error::Android sdkmanager / command-line tools not found under $ANDROID_SDK_ROOT."
+            exit 1
+          fi
+          echo "Verified sdkmanager at: $SDKMANAGER"
+
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" --licenses > /dev/null
+          LICENSE_RC="${PIPESTATUS[1]}"
+          set -o pipefail
+          if [ "$LICENSE_RC" -ne 0 ]; then
+            echo "::error::Failed to accept Android SDK licenses (exit code $LICENSE_RC)."
+            exit "$LICENSE_RC"
+          fi
+
+          "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-${COMPILE_SDK_VERSION}" \
+            "build-tools;${BUILD_TOOLS_VERSION}"
 
       - name: Configure Gradle caching
         uses: gradle/actions/setup-gradle@v4
@@ -245,7 +300,9 @@ jobs:
         run: |
           APK="app/build/outputs/apk/release/app-release.apk"
           test -s "$APK"
-          "${ANDROID_HOME}/build-tools/${BUILD_TOOLS_VERSION}/apksigner" verify --verbose "$APK"
+          APKSIGNER="$ANDROID_SDK_ROOT/build-tools/${BUILD_TOOLS_VERSION}/apksigner"
+          test -x "$APKSIGNER"
+          "$APKSIGNER" verify --verbose "$APK"
           ls -lh "$APK"
           sha256sum "$APK"
 
