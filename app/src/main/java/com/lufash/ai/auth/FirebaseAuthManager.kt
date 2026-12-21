@@ -17,6 +17,11 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
@@ -25,11 +30,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 sealed interface GoogleSignInResult {
     data class Success(val user: FirebaseUser) : GoogleSignInResult
     data object Cancelled : GoogleSignInResult
-    data class Error(val message: String) : GoogleSignInResult
+    data class Error(val message: String, val type: AuthWorkflowErrorType = AuthWorkflowErrorType.INVALID_OAUTH_CLIENT) : GoogleSignInResult
 }
 
 /**
@@ -54,6 +60,42 @@ class FirebaseAuthManager {
         return runCatching {
             context.applicationContext.getString(R.string.default_web_client_id).trim()
         }.getOrNull()?.takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * Classifies Firebase/Credential errors into explicit user-facing workflow categories.
+     */
+    private fun classifyException(e: Exception): Pair<AuthWorkflowErrorType, String> {
+        return when (e) {
+            is GetCredentialCancellationException ->
+                AuthWorkflowErrorType.CANCELLED to "Google sign-in was cancelled. No account was connected."
+            is FirebaseNetworkException, is IOException ->
+                AuthWorkflowErrorType.NETWORK_ERROR to "Network error during Google Sign-In. Check your internet connection and try again."
+            is GoogleIdTokenParsingException, is FirebaseAuthInvalidCredentialsException ->
+                AuthWorkflowErrorType.TOKEN_VERIFICATION_FAILED to "Google authentication token verification failed. Please try signing in again."
+            is FirebaseAuthRecentLoginRequiredException, is FirebaseAuthInvalidUserException ->
+                AuthWorkflowErrorType.EXPIRED_SESSION to "Your Google session has expired or was revoked. Please sign in again."
+            is FirebaseAuthException -> {
+                val code = e.errorCode.uppercase()
+                val msg = e.message.orEmpty().lowercase()
+                when {
+                    code.contains("UNAUTHORIZED_DOMAIN") || msg.contains("unauthorized domain") ->
+                        AuthWorkflowErrorType.UNAUTHORIZED_DOMAIN to "This domain is not authorized in Firebase Authentication settings."
+                    code.contains("INVALID_API_KEY") || code.contains("APP_NOT_AUTHORIZED") || code.contains("OPERATION_NOT_ALLOWED") ->
+                        AuthWorkflowErrorType.INVALID_CONFIGURATION to "Google Sign-In provider is not properly configured in Firebase Console (${e.errorCode})."
+                    code.contains("USER_TOKEN_EXPIRED") || code.contains("INVALID_USER_TOKEN") ->
+                        AuthWorkflowErrorType.EXPIRED_SESSION to "Your session expired. Please sign in with Google again."
+                    else ->
+                        AuthWorkflowErrorType.TOKEN_VERIFICATION_FAILED to (e.localizedMessage ?: "Firebase authentication failed (${e.errorCode}).")
+                }
+            }
+            is NoCredentialException ->
+                AuthWorkflowErrorType.INVALID_OAUTH_CLIENT to "No Google account found on this device. Add a Google account in Android Settings and try again."
+            is GetCredentialException ->
+                AuthWorkflowErrorType.INVALID_OAUTH_CLIENT to "Google Sign-In could not complete (${e.javaClass.simpleName}). Verify SHA-1 fingerprint and OAuth client settings in Firebase."
+            else ->
+                AuthWorkflowErrorType.TOKEN_VERIFICATION_FAILED to (e.localizedMessage ?: "Google Sign-In failed. Please try again.")
+        }
     }
 
     /**
@@ -91,9 +133,9 @@ class FirebaseAuthManager {
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: NoCredentialException) {
+        } catch (_: NoCredentialException) {
             null
-        } catch (e: GetCredentialCancellationException) {
+        } catch (_: GetCredentialCancellationException) {
             Log.w("Auth", "Auto sign-in dismissed by user")
             null
         } catch (e: Exception) {
@@ -108,10 +150,16 @@ class FirebaseAuthManager {
      */
     suspend fun signInWithGoogle(context: Context): GoogleSignInResult {
         val activity = context.findActivity()
-            ?: return GoogleSignInResult.Error("Unable to open Google account picker from this screen.")
+            ?: return GoogleSignInResult.Error(
+                "Unable to open Google account picker from this screen.",
+                AuthWorkflowErrorType.INVALID_CONFIGURATION,
+            )
 
         val webClientId = resolveWebClientId(context)
-            ?: return GoogleSignInResult.Error("Google OAuth configuration is missing from app/google-services.json.")
+            ?: return GoogleSignInResult.Error(
+                "Google OAuth configuration is missing from app/google-services.json.",
+                AuthWorkflowErrorType.INVALID_CONFIGURATION,
+            )
 
         val signInOption = GetSignInWithGoogleOption.Builder(webClientId).build()
         val request = GetCredentialRequest.Builder()
@@ -130,28 +178,56 @@ class FirebaseAuthManager {
                 if (user != null) {
                     GoogleSignInResult.Success(user)
                 } else {
-                    GoogleSignInResult.Error("Google sign-in completed without an active user profile.")
+                    GoogleSignInResult.Error(
+                        "Google sign-in completed without an active user profile.",
+                        AuthWorkflowErrorType.TOKEN_VERIFICATION_FAILED,
+                    )
                 }
             } else {
-                GoogleSignInResult.Error("Unsupported credential type returned by Google Sign-In.")
+                GoogleSignInResult.Error(
+                    "Unsupported credential type returned by Google Sign-In.",
+                    AuthWorkflowErrorType.TOKEN_VERIFICATION_FAILED,
+                )
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google sign-in cancelled by user")
-            GoogleSignInResult.Cancelled
-        } catch (e: NoCredentialException) {
-            Log.w("Auth", "No Google account available on device")
-            GoogleSignInResult.Error("No Google account found on this device. Please add one in Android Settings and try again.")
-        } catch (e: GoogleIdTokenParsingException) {
-            Log.e("Auth", "Google ID token parsing failed")
-            GoogleSignInResult.Error("Could not verify Google account response. Please try again.")
-        } catch (e: GetCredentialException) {
-            Log.e("Auth", "Credential Manager error: ${e.javaClass.simpleName}")
-            GoogleSignInResult.Error("Google Sign-In could not complete (${e.javaClass.simpleName}). Check your SHA-1 fingerprint and Google Sign-In provider settings in Firebase.")
         } catch (e: Exception) {
-            Log.e("Auth", "Firebase Google auth error: ${e.javaClass.simpleName}")
-            GoogleSignInResult.Error(e.localizedMessage ?: "Google Sign-In failed. Please try again.")
+            val (type, message) = classifyException(e)
+            if (type == AuthWorkflowErrorType.CANCELLED) {
+                Log.w("Auth", "Google sign-in cancelled by user")
+                GoogleSignInResult.Cancelled
+            } else {
+                Log.e("Auth", "Google auth error [${type.name}]: ${e.javaClass.simpleName}")
+                GoogleSignInResult.Error(message, type)
+            }
+        }
+    }
+
+    /**
+     * Verifies the authenticated Firebase user's ID token with Firebase Auth.
+     * Never logs or exposes the raw token string.
+     */
+    suspend fun verifyUserIdToken(
+        user: FirebaseUser,
+        forceRefresh: Boolean = false,
+    ): WorkflowGatewayResult<VerifiedAuthAccount> {
+        return try {
+            val tokenResult = user.getIdToken(forceRefresh).await()
+            val tokenPresent = !tokenResult.token.isNullOrBlank()
+            if (!tokenPresent) {
+                WorkflowGatewayResult.Failure(
+                    AuthWorkflowErrorType.TOKEN_VERIFICATION_FAILED,
+                    "Google authentication token could not be verified. Please sign in again.",
+                )
+            } else {
+                WorkflowGatewayResult.Success(user.toVerifiedAccount(tokenVerified = true))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val (type, message) = classifyException(e)
+            Log.e("Auth", "ID token verification failed [${type.name}]: ${e.javaClass.simpleName}")
+            WorkflowGatewayResult.Failure(type, message)
         }
     }
 
@@ -172,4 +248,14 @@ class FirebaseAuthManager {
             Firebase.auth.signOut()
         }
     }
+}
+
+fun FirebaseUser.toVerifiedAccount(tokenVerified: Boolean): VerifiedAuthAccount {
+    return VerifiedAuthAccount(
+        uid = uid,
+        displayName = displayName?.trim().takeUnless { it.isNullOrEmpty() } ?: "Google Account",
+        email = email?.trim().orEmpty(),
+        photoUrl = photoUrl?.toString()?.trim()?.takeIf { it.startsWith("https://", ignoreCase = true) },
+        idTokenVerified = tokenVerified,
+    )
 }

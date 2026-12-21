@@ -48,10 +48,13 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
-import com.lufash.ai.auth.CloudSyncResult
+import com.lufash.ai.auth.AndroidAuthWorkflowGateway
+import com.lufash.ai.auth.AuthWorkflowErrorType
+import com.lufash.ai.auth.AuthWorkflowStep
 import com.lufash.ai.auth.FirebaseAuthManager
-import com.lufash.ai.auth.GoogleSignInResult
+import com.lufash.ai.auth.GoogleAuthWorkflowEngine
 import com.lufash.ai.auth.UserAccountRepository
+import com.lufash.ai.auth.WorkflowGatewayResult
 import com.lufash.ai.data.LocalStudioStore
 import com.lufash.ai.data.VideoModels
 import com.lufash.ai.filmstudio.model.FilmStudioSubRoute
@@ -131,15 +134,24 @@ private fun LufashRootApp() {
     val localStore = remember(context) { LocalStudioStore(context) }
     val authManager = remember { FirebaseAuthManager() }
     val userRepo = remember(context) { UserAccountRepository(context) }
+    val workflowEngine = remember(context) {
+        GoogleAuthWorkflowEngine(
+            gateway = AndroidAuthWorkflowGateway(
+                contextProvider = { context },
+                authManager = authManager,
+                userRepo = userRepo,
+                localStore = localStore,
+            )
+        )
+    }
+    val workflowState by workflowEngine.state.collectAsStateWithLifecycle()
 
     var firebaseUser by remember { mutableStateOf<FirebaseUser?>(Firebase.auth.currentUser) }
-    var isGoogleSignInLoading by remember { mutableStateOf(false) }
-    var authErrorMessage by remember { mutableStateOf<String?>(null) }
-    var pendingMigrationUser by remember { mutableStateOf<FirebaseUser?>(null) }
-    var isMigratingGuestHistory by remember { mutableStateOf(false) }
 
     val startRoute = remember {
-        if (Firebase.auth.currentUser != null || localStore.hasEnteredAsGuest()) {
+        if (Firebase.auth.currentUser != null ||
+            localStore.getActiveSessionType() == LocalStudioStore.SESSION_GUEST
+        ) {
             WorkspaceRoute
         } else {
             WelcomeLoginRoute
@@ -163,58 +175,70 @@ private fun LufashRootApp() {
         }
     }
 
-    // Attempt silent Google sign-in once at cold start if no session is active yet
+    // Run workflow startup session restore & silent authorized Google check once on cold launch
     LaunchedEffect(Unit) {
-        if (Firebase.auth.currentUser == null && !localStore.hasEnteredAsGuest()) {
-            val autoUser = authManager.attemptAutoSignIn(context)
-            if (autoUser != null) {
-                firebaseUser = autoUser
-                localStore.setActiveSessionGoogle()
-                userRepo.upsertProfile(autoUser)
-                navController.navigate(WorkspaceRoute) {
-                    popUpTo(0) { inclusive = true }
+        val restoredStep = workflowEngine.restoreSessionOnStartup()
+        when (restoredStep) {
+            AuthWorkflowStep.AUTHENTICATED_DASHBOARD,
+            AuthWorkflowStep.CHECK_GUEST_MIGRATION -> {
+                firebaseUser = Firebase.auth.currentUser
+                if (navController.currentDestination?.route?.contains("WelcomeLogin") == true) {
+                    navController.navigate(WorkspaceRoute) {
+                        popUpTo(0) { inclusive = true }
+                    }
                 }
             }
-        }
-    }
-
-    val launchGoogleSignIn: () -> Unit = {
-        if (!isGoogleSignInLoading) {
-            isGoogleSignInLoading = true
-            authErrorMessage = null
-            scope.launch {
-                when (val result = authManager.signInWithGoogle(context)) {
-                    is GoogleSignInResult.Success -> {
-                        val user = result.user
-                        firebaseUser = user
-                        localStore.setActiveSessionGoogle()
-                        isGoogleSignInLoading = false
-                        val profileSync = userRepo.upsertProfile(user)
-                        if (profileSync is CloudSyncResult.Error) {
-                            filmViewModel.showToast("Signed in with Google. Profile sync pending.")
-                        } else {
-                            filmViewModel.showToast("Signed in as ${user.displayName ?: user.email ?: "Google Account"}")
-                        }
-
-                        // Prompt explicitly if local guest history exists for migration
-                        val guestCreations = localStore.loadCreations()
-                        if (guestCreations.isNotEmpty() && !localStore.hasHandledGuestMigration(user.uid)) {
-                            pendingMigrationUser = user
-                        }
-
+            AuthWorkflowStep.WELCOME_READY -> {
+                val autoUser = authManager.attemptAutoSignIn(context)
+                if (autoUser != null) {
+                    firebaseUser = autoUser
+                    val nextStep = workflowEngine.restoreSessionOnStartup()
+                    if (nextStep == AuthWorkflowStep.AUTHENTICATED_DASHBOARD ||
+                        nextStep == AuthWorkflowStep.CHECK_GUEST_MIGRATION
+                    ) {
                         navController.navigate(WorkspaceRoute) {
                             popUpTo(0) { inclusive = true }
                         }
                     }
-                    is GoogleSignInResult.Cancelled -> {
-                        isGoogleSignInLoading = false
-                        filmViewModel.showToast("Google sign-in cancelled.")
+                }
+            }
+            AuthWorkflowStep.ERROR -> {
+                firebaseUser = Firebase.auth.currentUser
+                workflowState.error?.let { filmViewModel.showToast(it.userMessage) }
+                navController.navigate(WelcomeLoginRoute) {
+                    popUpTo(0) { inclusive = true }
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    val launchGoogleSignIn: () -> Unit = {
+        if (!workflowState.isLoading) {
+            scope.launch {
+                val endStep = workflowEngine.executeGoogleSignInWorkflow()
+                val latest = workflowEngine.state.value
+                when (endStep) {
+                    AuthWorkflowStep.AUTHENTICATED_DASHBOARD,
+                    AuthWorkflowStep.CHECK_GUEST_MIGRATION -> {
+                        firebaseUser = Firebase.auth.currentUser
+                        val display = latest.account?.displayName?.takeIf { it.isNotBlank() }
+                            ?: latest.account?.email
+                            ?: "Google Account"
+                        filmViewModel.showToast("Signed in as $display")
+                        navController.navigate(WorkspaceRoute) {
+                            popUpTo(0) { inclusive = true }
+                        }
                     }
-                    is GoogleSignInResult.Error -> {
-                        isGoogleSignInLoading = false
-                        authErrorMessage = result.message
-                        filmViewModel.showToast(result.message)
+                    AuthWorkflowStep.ERROR -> {
+                        val err = latest.error
+                        if (err != null) {
+                            filmViewModel.showToast(
+                                if (err.type == AuthWorkflowErrorType.CANCELLED) "Google sign-in cancelled." else err.userMessage
+                            )
+                        }
                     }
+                    else -> Unit
                 }
             }
         }
@@ -231,13 +255,14 @@ private fun LufashRootApp() {
             ) {
                 composable<WelcomeLoginRoute> {
                     WelcomeLoginScreen(
-                        isGoogleSignInLoading = isGoogleSignInLoading,
-                        authErrorMessage = authErrorMessage,
+                        isGoogleSignInLoading = workflowState.isLoading,
+                        authErrorMessage = workflowState.error?.userMessage,
+                        authErrorTitle = workflowState.error?.type?.title,
+                        workflowStatusLabel = workflowState.step.label,
                         onContinueWithMobile = { navController.navigate(PhoneOtpRoute(isLinkMode = false)) },
                         onContinueWithGoogle = launchGoogleSignIn,
                         onContinueAsGuest = {
-                            authErrorMessage = null
-                            localStore.setHasEnteredAsGuest(true)
+                            workflowEngine.continueAsGuest()
                             if (navController.previousBackStackEntry != null) {
                                 navController.popBackStack()
                             } else {
@@ -257,17 +282,13 @@ private fun LufashRootApp() {
                         firebaseUser = firebaseUser,
                         onTriggerGoogleSignIn = launchGoogleSignIn,
                         onOpenWelcomeLogin = {
-                            authErrorMessage = null
+                            workflowEngine.clearError()
                             navController.navigate(WelcomeLoginRoute)
                         },
                         onLogoutConfirmed = {
                             scope.launch {
-                                if (Firebase.auth.currentUser != null) {
-                                    authManager.signOutWithCredentialClear(context)
-                                }
+                                workflowEngine.logout()
                                 firebaseUser = null
-                                pendingMigrationUser = null
-                                localStore.logoutSession()
                                 navController.navigate(WelcomeLoginRoute) {
                                     popUpTo(0) { inclusive = true }
                                 }
@@ -360,12 +381,12 @@ private fun LufashRootApp() {
                 LoginScreen(
                     onBack = { navController.popBackStack() },
                     onContinueAsGuest = {
-                        localStore.setHasEnteredAsGuest(true)
+                        workflowEngine.continueAsGuest()
                         studioViewModel.showToast("Continuing in local-only guest mode.")
                         navController.popBackStack(WorkspaceRoute, inclusive = false)
                     },
                     onContinueWithGoogle = launchGoogleSignIn,
-                    isGoogleSignInLoading = isGoogleSignInLoading,
+                    isGoogleSignInLoading = workflowState.isLoading,
                     onOpenEmailOtp = { navController.navigate(EmailOtpRoute) },
                     onOpenPhoneOtp = { navController.navigate(PhoneOtpRoute(isLinkMode = false)) },
                     onShowNotice = { studioViewModel.showToast(it) },
@@ -439,47 +460,31 @@ private fun LufashRootApp() {
             }
         }
         // Explicit guest history migration prompt shown once per Google account if local guest data exists
-        val migUser = pendingMigrationUser
-        if (migUser != null) {
-            val guestCreations = remember(migUser.uid) { localStore.loadCreations() }
-            if (guestCreations.isNotEmpty()) {
-                GuestMigrationDialog(
-                    accountLabel = migUser.email?.takeIf { it.isNotBlank() } ?: migUser.displayName ?: "Google Account",
-                    guestCreationCount = guestCreations.size,
-                    isMigrating = isMigratingGuestHistory,
-                    onConfirmMigrate = {
-                        if (!isMigratingGuestHistory) {
-                            isMigratingGuestHistory = true
-                            scope.launch {
-                                userRepo.upsertProfile(migUser)
-                                val result = userRepo.migrateGuestHistoryToAccount(
-                                    uid = migUser.uid,
-                                    guestId = localStore.getOrCreateGuestId(),
-                                    localCreations = guestCreations,
-                                )
-                                isMigratingGuestHistory = false
-                                when (result) {
-                                    is CloudSyncResult.Success -> {
-                                        localStore.markGuestMigrationHandled(migUser.uid)
-                                        pendingMigrationUser = null
-                                        filmViewModel.showToast("Copied ${result.data} guest item${if (result.data == 1) "" else "s"} to your Google Account.")
-                                    }
-                                    is CloudSyncResult.Error -> {
-                                        filmViewModel.showToast(result.message)
-                                    }
-                                }
+        if (workflowState.step == AuthWorkflowStep.CHECK_GUEST_MIGRATION && workflowState.pendingGuestMigrationCount > 0) {
+            val accLabel = workflowState.account?.email?.takeIf { it.isNotBlank() }
+                ?: workflowState.account?.displayName
+                ?: "Google Account"
+            GuestMigrationDialog(
+                accountLabel = accLabel,
+                guestCreationCount = workflowState.pendingGuestMigrationCount,
+                isMigrating = workflowState.isMigratingGuestHistory,
+                onConfirmMigrate = {
+                    scope.launch {
+                        when (val result = workflowEngine.approveGuestMigration()) {
+                            is WorkflowGatewayResult.Success -> {
+                                filmViewModel.showToast("Copied ${result.data} guest item${if (result.data == 1) "" else "s"} to your Google Account.")
+                            }
+                            is WorkflowGatewayResult.Failure -> {
+                                filmViewModel.showToast(result.message)
                             }
                         }
-                    },
-                    onKeepSeparate = {
-                        localStore.markGuestMigrationHandled(migUser.uid)
-                        pendingMigrationUser = null
-                        filmViewModel.showToast("Guest history kept separate on this device.")
-                    },
-                )
-            } else {
-                LaunchedEffect(migUser.uid) { pendingMigrationUser = null }
-            }
+                    }
+                },
+                onKeepSeparate = {
+                    workflowEngine.declineGuestMigration()
+                    filmViewModel.showToast("Guest history kept separate on this device.")
+                },
+            )
         }
     }
     }

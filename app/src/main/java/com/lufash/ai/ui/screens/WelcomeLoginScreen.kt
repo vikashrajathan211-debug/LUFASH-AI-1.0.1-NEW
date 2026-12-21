@@ -60,6 +60,8 @@ fun WelcomeLoginScreen(
     onContinueWithMobile: () -> Unit,
     onContinueWithGoogle: () -> Unit,
     onContinueAsGuest: () -> Unit,
+    workflowStatusLabel: String? = null,
+    authErrorTitle: String? = null,
 ) {
     Box(
         modifier = Modifier
@@ -105,10 +107,7 @@ fun WelcomeLoginScreen(
 
                 if (!authErrorMessage.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(14.dp))
-                    Text(
-                        text = authErrorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LufashColors.StatusWarning,
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
@@ -116,7 +115,21 @@ fun WelcomeLoginScreen(
                             .border(1.dp, LufashColors.StatusWarningBorder, RoundedCornerShape(12.dp))
                             .padding(10.dp)
                             .testTag("welcome_auth_error_banner"),
-                    )
+                    ) {
+                        if (!authErrorTitle.isNullOrBlank()) {
+                            Text(
+                                text = authErrorTitle,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = LufashColors.StatusWarning,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                        }
+                        Text(
+                            text = authErrorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LufashColors.StatusWarning,
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(22.dp))
@@ -151,7 +164,7 @@ fun WelcomeLoginScreen(
                             strokeWidth = 2.dp,
                             color = LufashColors.AccentPinkSoft,
                         )
-                        Text("Signing in with Google…")
+                        Text(workflowStatusLabel?.takeIf { it.isNotBlank() } ?: "Signing in with Google…")
                     } else {
                         Box(
                             modifier = Modifier
