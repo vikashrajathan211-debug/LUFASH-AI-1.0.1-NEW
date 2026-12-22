@@ -19,39 +19,13 @@ enum class ScanStageStatus {
 
 @Serializable
 enum class ProviderType(val label: String) {
+    PUBLIC_SCANNER("Public Website Scanner"),
     CUSTOM_PROXY("Lufash Backend Proxy"),
     RUNWAY("Runway Official API"),
     LUMA("Luma Dream Machine API"),
     OPENAI_COMPAT("Official REST / OpenAPI Video"),
-    VIDOGRID_MCP("VidoGrid Official OAuth / MCP"),
     UNSUPPORTED("Unsupported Provider"),
 }
-
-@Serializable
-data class VidoGridAccountStatus(
-    val accountIdentity: String = "",
-    val authMethod: String = "OAuth 2.1 + PKCE (MCP)",
-    val planName: String = "Unknown",
-    val remainingCredits: Int? = null,
-    val resolutionLimit: String = "",
-    val freeApiAccessSupported: Boolean? = null,
-    val limitationMessage: String = "",
-    val toolsDiscovered: List<String> = emptyList(),
-    val rawSummary: String = "",
-    val checkedAtMillis: Long = 0L,
-)
-
-@Serializable
-data class PendingOAuthSession(
-    val state: String,
-    val codeVerifier: String,
-    val clientId: String,
-    val tokenEndpoint: String,
-    val resourceUrl: String,
-    val redirectUri: String,
-    val accountIdentity: String,
-    val createdAtMillis: Long,
-)
 
 @Serializable
 data class ScanStageState(
@@ -212,9 +186,7 @@ data class FilmStudioUiState(
     val showConnectionSheet: Boolean = false,
     val websiteUrlInput: String = "",
     val websiteUsernameInput: String = "",
-    val proxyUrlInput: String = "",
-    val apiTokenInput: String = "",
-    val hasStoredApiToken: Boolean = false,
+    val selectedStudioVersion: String = "WEBSITE_SCANNER",
     val selectedModelCategory: String = "All",
     val isScanning: Boolean = false,
     val scanStages: List<ScanStageState> = defaultScanStages(),
@@ -249,10 +221,6 @@ data class FilmStudioUiState(
     val statusToast: String? = null,
     val liveScan: LiveScanState = LiveScanState(),
     val liveJobs: List<LiveProcessingJob> = emptyList(),
-    val vidoGridAccountInput: String = "",
-    val vidoGridStatus: VidoGridAccountStatus? = null,
-    val isAuthorizingOAuth: Boolean = false,
-    val oauthStatusMessage: String? = null,
 ) {
     val selectedModel: FilmStudioModel?
         get() = models.firstOrNull { it.id == selectedModelId } ?: models.firstOrNull()
@@ -279,6 +247,6 @@ fun defaultScanStages(): List<ScanStageState> = listOf(
     ScanStageState(4, "Connecting & Following Safe Redirects"),
     ScanStageState(5, "Checking Public Scanning Policy (robots.txt)"),
     ScanStageState(6, "Probing Public OpenAPI / App Manifest"),
-    ScanStageState(7, "Building Real Compatibility Report"),
-    ScanStageState(8, "Checking Changes & Saving Connection"),
+    ScanStageState(7, "Crawling Public Pages & Discovering Modules"),
+    ScanStageState(8, "Recreating Native Studio Profile & Checking Diff"),
 )

@@ -2,30 +2,21 @@ package com.lufash.ai.filmstudio.security
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Base64
 import com.lufash.ai.filmstudio.model.FilmStudioDownloadRecord
 import com.lufash.ai.filmstudio.model.FilmStudioImageItem
 import com.lufash.ai.filmstudio.model.FilmStudioJob
 import com.lufash.ai.filmstudio.model.FilmStudioModel
 import com.lufash.ai.filmstudio.model.FilmStudioProjectItem
 import com.lufash.ai.filmstudio.model.LiveProcessingJob
-import com.lufash.ai.filmstudio.model.PendingOAuthSession
 import com.lufash.ai.filmstudio.model.ProviderConnection
-import com.lufash.ai.filmstudio.model.VidoGridAccountStatus
 import com.lufash.ai.filmstudio.model.WebsiteConnectionRecord
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import java.security.KeyStore
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Hardware-backed Android Keystore (AES-256-GCM) credential store.
- * API keys are NEVER written to plaintext preferences or logs.
+ * Local store for Website Scanner profiles, recreated native Studio modules,
+ * project history, downloads, and reference image drafts.
+ * Old direct API key and VidoGrid OAuth token storage has been removed.
  */
 class SecureCredentialStore(context: Context) {
     private val prefs: SharedPreferences =
@@ -34,58 +25,6 @@ class SecureCredentialStore(context: Context) {
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
-    }
-
-    private fun getOrCreateAesKey(): SecretKey {
-        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val existing = keyStore.getKey(KEY_ALIAS, null)
-        if (existing is SecretKey) return existing
-
-        val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        keyGenerator.init(spec)
-        return keyGenerator.generateKey()
-    }
-
-    fun saveApiKey(rawKey: String): Boolean {
-        val trimmed = rawKey.trim()
-        if (trimmed.isEmpty()) return false
-        return runCatching {
-            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateAesKey())
-            val iv = cipher.iv
-            val ciphertext = cipher.doFinal(trimmed.toByteArray(Charsets.UTF_8))
-            prefs.edit()
-                .putString(KEY_ENC_API_KEY, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
-                .putString(KEY_ENC_API_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
-                .apply()
-            true
-        }.getOrDefault(false)
-    }
-
-    fun loadApiKey(): String? {
-        val encodedCipher = prefs.getString(KEY_ENC_API_KEY, null) ?: return null
-        val encodedIv = prefs.getString(KEY_ENC_API_IV, null) ?: return null
-        return runCatching {
-            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
-            val iv = Base64.decode(encodedIv, Base64.NO_WRAP)
-            val ciphertext = Base64.decode(encodedCipher, Base64.NO_WRAP)
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateAesKey(), GCMParameterSpec(128, iv))
-            String(cipher.doFinal(ciphertext), Charsets.UTF_8).takeIf { it.isNotBlank() }
-        }.getOrNull()
-    }
-
-    fun maskApiKey(rawKey: String): String {
-        val trimmed = rawKey.trim()
-        if (trimmed.length <= 6) return "••••••"
-        return "${trimmed.take(3)}••••${trimmed.takeLast(3)}"
     }
 
     fun saveConnection(connection: ProviderConnection) {
@@ -194,87 +133,11 @@ class SecureCredentialStore(context: Context) {
 
     fun loadDraftPrompt(): String = prefs.getString(KEY_DRAFT_PROMPT, "").orEmpty()
 
-    private fun saveEncryptedString(cipherKey: String, ivKey: String, rawValue: String): Boolean {
-        val trimmed = rawValue.trim()
-        if (trimmed.isEmpty()) return false
-        return runCatching {
-            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateAesKey())
-            val iv = cipher.iv
-            val ciphertext = cipher.doFinal(trimmed.toByteArray(Charsets.UTF_8))
-            prefs.edit()
-                .putString(cipherKey, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
-                .putString(ivKey, Base64.encodeToString(iv, Base64.NO_WRAP))
-                .apply()
-            true
-        }.getOrDefault(false)
-    }
-
-    private fun loadEncryptedString(cipherKey: String, ivKey: String): String? {
-        val encodedCipher = prefs.getString(cipherKey, null) ?: return null
-        val encodedIv = prefs.getString(ivKey, null) ?: return null
-        return runCatching {
-            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
-            val iv = Base64.decode(encodedIv, Base64.NO_WRAP)
-            val ciphertext = Base64.decode(encodedCipher, Base64.NO_WRAP)
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateAesKey(), GCMParameterSpec(128, iv))
-            String(cipher.doFinal(ciphertext), Charsets.UTF_8).takeIf { it.isNotBlank() }
-        }.getOrNull()
-    }
-
-    fun savePendingOAuthSession(session: PendingOAuthSession): Boolean = runCatching {
-        saveEncryptedString(KEY_ENC_OAUTH_PENDING, KEY_ENC_OAUTH_PENDING_IV, json.encodeToString(session))
-    }.getOrDefault(false)
-
-    fun loadPendingOAuthSession(): PendingOAuthSession? {
-        val raw = loadEncryptedString(KEY_ENC_OAUTH_PENDING, KEY_ENC_OAUTH_PENDING_IV) ?: return null
-        return runCatching { json.decodeFromString<PendingOAuthSession>(raw) }.getOrNull()
-    }
-
-    fun clearPendingOAuthSession() {
-        prefs.edit()
-            .remove(KEY_ENC_OAUTH_PENDING)
-            .remove(KEY_ENC_OAUTH_PENDING_IV)
-            .apply()
-    }
-
-    fun saveOAuthSessionCredentials(
-        accessToken: String,
-        refreshToken: String?,
-        clientId: String,
-        tokenEndpoint: String,
-        expiresInSeconds: Long?,
-    ): Boolean {
-        val savedAccess = saveApiKey(accessToken)
-        if (!refreshToken.isNullOrBlank()) {
-            saveEncryptedString(KEY_ENC_REFRESH_TOKEN, KEY_ENC_REFRESH_IV, refreshToken)
-        }
-        val expiresAt = expiresInSeconds?.takeIf { it > 0L }?.let { System.currentTimeMillis() + (it * 1000L) } ?: 0L
-        prefs.edit()
-            .putString(KEY_OAUTH_CLIENT_ID, clientId)
-            .putString(KEY_OAUTH_TOKEN_ENDPOINT, tokenEndpoint)
-            .putLong(KEY_OAUTH_EXPIRES_AT, expiresAt)
-            .apply()
-        return savedAccess
-    }
-
-    fun loadOAuthRefreshToken(): String? = loadEncryptedString(KEY_ENC_REFRESH_TOKEN, KEY_ENC_REFRESH_IV)
-    fun loadOAuthClientId(): String? = prefs.getString(KEY_OAUTH_CLIENT_ID, null)?.takeIf { it.isNotBlank() }
-    fun loadOAuthTokenEndpoint(): String? = prefs.getString(KEY_OAUTH_TOKEN_ENDPOINT, null)?.takeIf { it.isNotBlank() }
-    fun loadOAuthExpiresAtMillis(): Long = prefs.getLong(KEY_OAUTH_EXPIRES_AT, 0L)
-
-    fun saveVidoGridStatus(status: VidoGridAccountStatus) {
-        runCatching {
-            prefs.edit().putString(KEY_VIDOGRID_STATUS, json.encodeToString(status)).apply()
-        }
-    }
-
-    fun loadVidoGridStatus(): VidoGridAccountStatus? {
-        val raw = prefs.getString(KEY_VIDOGRID_STATUS, null) ?: return null
-        return runCatching { json.decodeFromString<VidoGridAccountStatus>(raw) }.getOrNull()
-    }
-
-    fun clearConnectionAndSecret() {
+    /**
+     * Purges any legacy stored API keys or OAuth tokens left over from earlier versions
+     * without affecting saved project history, downloads, or drafts.
+     */
+    fun purgeLegacyApiCredentials() {
         prefs.edit()
             .remove(KEY_ENC_API_KEY)
             .remove(KEY_ENC_API_IV)
@@ -286,10 +149,16 @@ class SecureCredentialStore(context: Context) {
             .remove(KEY_OAUTH_TOKEN_ENDPOINT)
             .remove(KEY_OAUTH_EXPIRES_AT)
             .remove(KEY_VIDOGRID_STATUS)
+            .apply()
+    }
+
+    fun clearWebsiteConnection() {
+        prefs.edit()
             .remove(KEY_CONNECTION)
             .remove(KEY_WEBSITE_RECORD)
             .remove(KEY_MODELS)
             .apply()
+        purgeLegacyApiCredentials()
     }
 
     private inline fun <reified T> decodeList(key: String): List<T> {
@@ -298,10 +167,8 @@ class SecureCredentialStore(context: Context) {
     }
 
     private companion object {
-        const val KEYSTORE_PROVIDER = "AndroidKeyStore"
-        const val KEY_ALIAS = "lufash_film_studio_api_key_v1"
-        const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
         const val PREFS_NAME = "lufash_film_studio_store"
+        // Legacy keys retained solely for purging old credentials on upgrade/disconnect
         const val KEY_ENC_API_KEY = "enc_provider_api_key"
         const val KEY_ENC_API_IV = "enc_provider_api_iv"
         const val KEY_ENC_REFRESH_TOKEN = "enc_oauth_refresh_token"
@@ -312,6 +179,7 @@ class SecureCredentialStore(context: Context) {
         const val KEY_OAUTH_TOKEN_ENDPOINT = "oauth_token_endpoint"
         const val KEY_OAUTH_EXPIRES_AT = "oauth_expires_at_ms"
         const val KEY_VIDOGRID_STATUS = "vidogrid_account_status_v1"
+
         const val KEY_CONNECTION = "connection_meta"
         const val KEY_WEBSITE_RECORD = "website_connection_record_v2"
         const val KEY_DRAFT_REFS = "draft_reference_images_v2"

@@ -39,18 +39,14 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Error
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.SignalCellularAlt
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -73,8 +69,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -84,7 +78,6 @@ import com.lufash.ai.filmstudio.model.FilmStudioUiState
 import com.lufash.ai.filmstudio.model.ModelCatalogDiff
 import com.lufash.ai.filmstudio.model.NativeIntegrationPhase
 import com.lufash.ai.filmstudio.model.ScanStageStatus
-import com.lufash.ai.filmstudio.model.WebsiteAuthVerificationState
 import com.lufash.ai.filmstudio.model.WebsiteConnectionRecord
 import com.lufash.ai.filmstudio.model.WebsiteScanDiff
 import com.lufash.ai.filmstudio.network.RealTimeJobTracker
@@ -96,6 +89,7 @@ import com.lufash.ai.ui.components.DisconnectConfirmDialog
 import com.lufash.ai.ui.components.GlassButtonVariant
 import com.lufash.ai.ui.components.GlassCard
 import com.lufash.ai.ui.components.GlassCardVariant
+import com.lufash.ai.ui.components.GlassChipPill
 import com.lufash.ai.ui.components.GlassGradientButton
 import com.lufash.ai.ui.components.GlassIconChipButton
 import com.lufash.ai.ui.components.GlassLogoHalo
@@ -104,12 +98,10 @@ import com.lufash.ai.ui.components.StatusBadge
 import com.lufash.ai.ui.theme.LufashColors
 
 /**
- * Online Website Connection Screen & Compatibility Dashboard.
+ * Online Website Scanner & Native Studio Recreation Screen.
  * Preserves Lufash AI branding, logo, and Pink-Purple 3D Liquid Glass aesthetic.
- * Exact required field order:
- * 1. Website Link
- * 2. Website Username (exact spelling & case preserved)
- * 3. CONNECT & SCAN WEBSITE button
+ * Displays Studio Version selection, Website URL, Username (exact case preserved),
+ * Connect button, and real non-percentage numeric scanner progress counters.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -123,8 +115,6 @@ fun FilmStudioConnectionScreen(
     val liveTickMillis by viewModel.liveTickMillis.collectAsStateWithLifecycle()
     var showDisconnectConfirm by remember { mutableStateOf(false) }
 
-    val completedCount = state.scanStages.count { it.status == ScanStageStatus.COMPLETED }
-    val progressRatio = if (state.scanStages.isEmpty()) 0f else completedCount.toFloat() / state.scanStages.size.toFloat()
     val hasStartedScan = state.isScanning || state.scanStages.any { it.status != ScanStageStatus.WAITING }
 
     val textFieldColors = OutlinedTextFieldDefaults.colors(
@@ -175,7 +165,7 @@ fun FilmStudioConnectionScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (state.models.isNotEmpty()) {
+            if (state.websiteRecord != null) {
                 GlassGradientButton(
                     onClick = { viewModel.openNativeStudioOrConnection() },
                     variant = GlassButtonVariant.Subtle,
@@ -248,203 +238,58 @@ fun FilmStudioConnectionScreen(
                     }
                 }
 
-                // Dedicated VidoGrid Official Free-Account OAuth 2.1 + MCP Card
-                GlassCard(
-                    variant = when (state.vidoGridStatus?.freeApiAccessSupported) {
-                        true -> GlassCardVariant.Active
-                        false -> GlassCardVariant.Warning
-                        null -> GlassCardVariant.Default
-                    },
-                    contentPadding = PaddingValues(18.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Connect VidoGrid Account",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = LufashColors.InkPrimary,
-                            )
-                            Text(
-                                text = "Official OAuth 2.1 + PKCE · Free & Paid Accounts",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LufashColors.AccentCyan,
-                            )
-                        }
-                        val vg = state.vidoGridStatus
-                        if (vg != null) {
-                            StatusBadge(
-                                text = when (vg.freeApiAccessSupported) {
-                                    true -> "AUTHORIZED"
-                                    false -> "RESTRICTED"
-                                    null -> "CHECKED"
-                                },
-                                tone = when (vg.freeApiAccessSupported) {
-                                    true -> BadgeTone.Success
-                                    false -> BadgeTone.Warning
-                                    null -> BadgeTone.Info
-                                },
-                                showDot = true,
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Sign in with your VidoGrid username or email via VidoGrid's official OAuth 2.1 consent page in your system browser. No password or paid API key is required to connect — Lufash AI checks your real plan, credits, and permitted models directly.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LufashColors.InkSecondary,
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    OutlinedTextField(
-                        value = state.vidoGridAccountInput,
-                        onValueChange = { viewModel.updateVidoGridAccountInput(it) },
-                        label = { Text("VidoGrid Username or Email") },
-                        placeholder = { Text("you@example.com or username") },
-                        leadingIcon = {
-                            Icon(Icons.Filled.AccountCircle, contentDescription = null, tint = LufashColors.AccentPinkSoft)
-                        },
-                        trailingIcon = {
-                            if (state.vidoGridAccountInput.isNotEmpty()) {
-                                IconButton(onClick = { viewModel.updateVidoGridAccountInput("") }) {
-                                    Icon(Icons.Filled.Clear, contentDescription = "Clear VidoGrid account", tint = LufashColors.InkSecondary)
-                                }
-                            }
-                        },
-                        singleLine = true,
-                        enabled = !state.isAuthorizingOAuth,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Email,
-                            capitalization = KeyboardCapitalization.None,
-                            autoCorrectEnabled = false,
-                        ),
-                        supportingText = {
-                            Text(
-                                text = "Used as login_hint only — never converted into an API key.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LufashColors.InkMuted,
-                            )
-                        },
-                        colors = textFieldColors,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("vidogrid_account_input"),
-                    )
-
-                    val vgStatus = state.vidoGridStatus
-                    if (vgStatus != null) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(LufashColors.GlassCool.copy(alpha = 0.72f))
-                                .border(1.dp, LufashColors.AccentBorderIndigo, RoundedCornerShape(12.dp))
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = "Account: ${vgStatus.accountIdentity.ifBlank { "Authorized VidoGrid User" }}",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = LufashColors.InkPrimary,
-                            )
-                            Text(
-                                text = buildString {
-                                    append("Plan: ${vgStatus.planName}")
-                                    vgStatus.remainingCredits?.let { append(" · Credits: $it") }
-                                    if (vgStatus.resolutionLimit.isNotBlank()) append(" · Max: ${vgStatus.resolutionLimit}")
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = LufashColors.InkSecondary,
-                            )
-                            Text(
-                                text = "Auth Method: ${vgStatus.authMethod} · Tools: ${vgStatus.toolsDiscovered.size}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LufashColors.InkMuted,
-                            )
-                            if (vgStatus.limitationMessage.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = vgStatus.limitationMessage,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = LufashColors.StatusWarning,
-                                )
-                            }
-                        }
-                    }
-
-                    if (!state.oauthStatusMessage.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = state.oauthStatusMessage,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = LufashColors.InkSecondary,
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        GlassGradientButton(
-                            onClick = { viewModel.startVidoGridOAuth() },
-                            enabled = !state.isAuthorizingOAuth,
-                            minHeight = 48.dp,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("vidogrid_connect_oauth_button"),
-                        ) {
-                            if (state.isAuthorizingOAuth) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    color = LufashColors.GlassWhite,
-                                    strokeWidth = 2.dp,
-                                )
-                                Text("Authorizing…")
-                            } else {
-                                Icon(Icons.Filled.VerifiedUser, contentDescription = null, modifier = Modifier.size(17.dp))
-                                Text(if (vgStatus != null) "Reconnect VidoGrid" else "Connect VidoGrid")
-                            }
-                        }
-                        if (vgStatus != null) {
-                            GlassGradientButton(
-                                onClick = { viewModel.refreshVidoGridAccountAndModels() },
-                                enabled = !state.isAuthorizingOAuth,
-                                variant = GlassButtonVariant.Subtle,
-                                minHeight = 48.dp,
-                                modifier = Modifier.testTag("vidogrid_refresh_button"),
-                            ) {
-                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Text("Sync")
-                            }
-                        }
-                    }
-                }
-
-                // Connection Form Card — EXACT REQUIRED ORDER
+                // Website Scanner & Studio Recreation Form
                 GlassCard(variant = GlassCardVariant.Active, contentPadding = PaddingValues(18.dp)) {
                     Text(
-                        text = "Connect Your Existing Website Account",
+                        text = "Website Scanner & Studio Recreation",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = LufashColors.InkPrimary,
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "No API key needed. Enter your website link and existing username to scan compatible features and open a secure sign-in session.",
+                        text = "Enter a public website URL and your username to scan accessible pages and recreate supported modules inside Lufash AI's native interface — no browser, WebView, password, or API key required.",
                         style = MaterialTheme.typography.bodySmall,
                         color = LufashColors.InkSecondary,
                     )
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
 
-                    // FIRST FIELD — WEBSITE LINK
+                    // STUDIO VERSION SELECTION
                     Text(
-                        text = "Website Link",
+                        text = "Studio Version",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = LufashColors.InkPrimary,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        GlassChipPill(
+                            label = "Website Scanner",
+                            active = state.selectedStudioVersion == "WEBSITE_SCANNER",
+                            onClick = { viewModel.selectStudioVersion("WEBSITE_SCANNER") },
+                            modifier = Modifier.testTag("studio_version_website"),
+                        )
+                        GlassChipPill(
+                            label = "Server Version",
+                            active = state.selectedStudioVersion == "SERVER",
+                            onClick = { viewModel.selectStudioVersion("SERVER") },
+                            modifier = Modifier.testTag("studio_version_server"),
+                        )
+                        GlassChipPill(
+                            label = "Mobile Version",
+                            active = state.selectedStudioVersion == "MOBILE",
+                            onClick = { viewModel.selectStudioVersion("MOBILE") },
+                            modifier = Modifier.testTag("studio_version_mobile"),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // WEBSITE URL INPUT
+                    Text(
+                        text = "Website URL",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = LufashColors.InkPrimary,
                     )
@@ -452,14 +297,14 @@ fun FilmStudioConnectionScreen(
                     OutlinedTextField(
                         value = state.websiteUrlInput,
                         onValueChange = { viewModel.updateWebsiteUrl(it) },
-                        placeholder = { Text("Paste Your Website URL or Share Link") },
+                        placeholder = { Text("https://example.com") },
                         leadingIcon = {
                             Icon(Icons.Filled.Language, contentDescription = null, tint = LufashColors.AccentBlueSoft)
                         },
                         trailingIcon = {
                             if (state.websiteUrlInput.isNotEmpty()) {
                                 IconButton(onClick = { viewModel.updateWebsiteUrl("") }) {
-                                    Icon(Icons.Filled.Clear, contentDescription = "Clear website link", tint = LufashColors.InkSecondary)
+                                    Icon(Icons.Filled.Clear, contentDescription = "Clear website URL", tint = LufashColors.InkSecondary)
                                 }
                             }
                         },
@@ -478,9 +323,9 @@ fun FilmStudioConnectionScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    // SECOND FIELD — WEBSITE USERNAME / ACCOUNT ID (exact case & spelling preserved)
+                    // USERNAME INPUT (exact case & spelling preserved — no password)
                     Text(
-                        text = "Website Username / Account ID",
+                        text = "Username",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = LufashColors.InkPrimary,
                     )
@@ -488,7 +333,7 @@ fun FilmStudioConnectionScreen(
                     OutlinedTextField(
                         value = state.websiteUsernameInput,
                         onValueChange = { viewModel.updateWebsiteUsername(it) },
-                        placeholder = { Text("Enter Your Existing Username or Account ID") },
+                        placeholder = { Text("Enter Your Exact Username") },
                         leadingIcon = {
                             Icon(Icons.Filled.AccountCircle, contentDescription = null, tint = LufashColors.AccentViolet)
                         },
@@ -501,7 +346,7 @@ fun FilmStudioConnectionScreen(
                         },
                         supportingText = {
                             Text(
-                                text = "Exact spelling and uppercase/lowercase are preserved. Never enter your password here.",
+                                text = "Exact spelling and uppercase/lowercase are preserved. Never enter your password.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = LufashColors.InkMuted,
                             )
@@ -519,76 +364,9 @@ fun FilmStudioConnectionScreen(
                             .testTag("film_website_username_input"),
                     )
 
-                    // Optional Secure Authorized API Token (Android Keystore AES-256-GCM)
-                    Spacer(modifier = Modifier.height(10.dp))
-                    var showToken by remember { mutableStateOf(false) }
-                    Text(
-                        text = "Official API Token (Optional — Required for Native Generation)",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = LufashColors.InkPrimary,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = state.apiTokenInput,
-                        onValueChange = { viewModel.updateApiToken(it) },
-                        placeholder = {
-                            Text(if (state.hasStoredApiToken) "Encrypted token saved — enter to replace" else "Paste official API key / bearer token")
-                        },
-                        leadingIcon = {
-                            Icon(Icons.Filled.Key, contentDescription = null, tint = LufashColors.AccentCyan)
-                        },
-                        trailingIcon = {
-                            IconButton(onClick = { showToken = !showToken }) {
-                                Icon(
-                                    imageVector = if (showToken) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                    contentDescription = if (showToken) "Hide token" else "Show token",
-                                    tint = LufashColors.InkSecondary,
-                                )
-                            }
-                        },
-                        visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
-                        singleLine = true,
-                        enabled = !state.isScanning,
-                        supportingText = {
-                            Text(
-                                text = "Encrypted in Android Keystore (AES-256-GCM). Never enter raw website login passwords unless using an official API token.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LufashColors.InkMuted,
-                            )
-                        },
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            capitalization = KeyboardCapitalization.None,
-                            autoCorrectEnabled = false,
-                        ),
-                        colors = textFieldColors,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("film_api_token_input"),
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = state.proxyUrlInput,
-                        onValueChange = { viewModel.updateProxyUrl(it) },
-                        label = { Text("Authorized Backend Proxy URL (Optional)") },
-                        placeholder = { Text("https://your-backend.example.com") },
-                        singleLine = true,
-                        enabled = !state.isScanning,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Uri,
-                            capitalization = KeyboardCapitalization.None,
-                            autoCorrectEnabled = false,
-                        ),
-                        colors = textFieldColors,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("film_proxy_url_input"),
-                    )
-
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // Honest Security Note (Zero Browser / Zero WebView)
+                    // Honest Security Note (No Browser / No WebView / No Fake Generation)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -601,7 +379,7 @@ fun FilmStudioConnectionScreen(
                     ) {
                         Icon(Icons.Filled.Security, contentDescription = null, tint = LufashColors.StatusSuccess, modifier = Modifier.size(18.dp))
                         Text(
-                            text = "Lufash AI integrates natively via official APIs and authorized proxies only — it never opens external websites in a browser or WebView.",
+                            text = "Public scan only. Supported modules are recreated natively inside Lufash AI. Features requiring an authorized backend are marked Unavailable.",
                             style = MaterialTheme.typography.bodySmall,
                             color = LufashColors.InkSecondary,
                         )
@@ -635,7 +413,7 @@ fun FilmStudioConnectionScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // THIRD FIELD — CONNECT & SCAN WEBSITE BUTTON
+                    // CONNECT & SCAN BUTTON
                     GlassGradientButton(
                         onClick = { viewModel.connectAndScan() },
                         enabled = !state.isScanning,
@@ -656,7 +434,7 @@ fun FilmStudioConnectionScreen(
                     }
                 }
 
-                // Live 8-Stage Online Scanning Progress
+                // Live Real-Counter Website Scanning Progress (zero fabricated percentages)
                 AnimatedVisibility(visible = hasStartedScan) {
                     GlassCard(contentPadding = PaddingValues(16.dp)) {
                         Row(
@@ -665,13 +443,22 @@ fun FilmStudioConnectionScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Live Website Scan Progress",
+                                text = "Live Website Scan Status",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 color = LufashColors.InkPrimary,
                             )
                             StatusBadge(
-                                text = "$completedCount/${state.scanStages.size} DONE",
-                                tone = if (state.scanError != null) BadgeTone.Error else BadgeTone.Info,
+                                text = when {
+                                    state.isScanning -> "SCANNING"
+                                    state.scanError != null -> "ERROR"
+                                    else -> "COMPLETE"
+                                },
+                                tone = when {
+                                    state.isScanning -> BadgeTone.Info
+                                    state.scanError != null -> BadgeTone.Error
+                                    else -> BadgeTone.Success
+                                },
+                                showDot = true,
                             )
                         }
                         if (state.liveScan.startedAtMillis > 0L) {
@@ -682,25 +469,15 @@ fun FilmStudioConnectionScreen(
                             }
                             val scanElapsed = RealTimeJobTracker.formatElapsed(state.liveScan.startedAtMillis, endClock)
                             Spacer(modifier = Modifier.height(6.dp))
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Icon(Icons.Filled.Schedule, contentDescription = null, tint = LufashColors.AccentCyan, modifier = Modifier.size(14.dp))
-                                    Text(
-                                        text = if (state.liveScan.isScanning) "Elapsed: $scanElapsed" else "Scan Time: $scanElapsed",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = LufashColors.InkPrimary,
-                                    )
-                                }
+                                Icon(Icons.Filled.Schedule, contentDescription = null, tint = LufashColors.AccentCyan, modifier = Modifier.size(14.dp))
                                 Text(
-                                    text = "Pages analyzed: ${state.liveScan.pagesAnalyzedCount}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LufashColors.AccentPinkSoft,
+                                    text = if (state.liveScan.isScanning) "Elapsed: $scanElapsed" else "Scan Time: $scanElapsed",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = LufashColors.InkPrimary,
                                 )
                             }
                             if (state.liveScan.currentStageLabel.isNotBlank()) {
@@ -712,7 +489,32 @@ fun FilmStudioConnectionScreen(
                                 )
                             }
                         }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        // Real numeric counters — never fake percentages
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            StatusBadge("Pages Analyzed: ${state.liveScan.pagesAnalyzedCount}", BadgeTone.Info)
+                            StatusBadge("Modules Discovered: ${state.liveScan.modulesDiscoveredCount}", BadgeTone.Neutral)
+                            StatusBadge("Models Discovered: ${state.liveScan.modelsDiscoveredCount}", BadgeTone.Info)
+                            StatusBadge("Features Recreated: ${state.liveScan.featuresRecreatedCount}", BadgeTone.Success)
+                            StatusBadge("Unsupported: ${state.liveScan.unsupportedFeaturesCount}", BadgeTone.Warning)
+                            StatusBadge(
+                                "Scan Errors: ${state.liveScan.scanErrorCount}",
+                                if (state.liveScan.scanErrorCount > 0) BadgeTone.Error else BadgeTone.Neutral,
+                            )
+                        }
                         if (state.isScanning) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(CircleShape),
+                                color = LufashColors.AccentViolet,
+                                trackColor = LufashColors.SlateBorder,
+                            )
                             Spacer(modifier = Modifier.height(8.dp))
                             GlassGradientButton(
                                 onClick = { viewModel.cancelWebsiteScan() },
@@ -730,16 +532,6 @@ fun FilmStudioConnectionScreen(
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        LinearProgressIndicator(
-                            progress = { progressRatio },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(CircleShape),
-                            color = if (state.scanError != null) LufashColors.StatusError else LufashColors.AccentViolet,
-                            trackColor = LufashColors.SlateBorder,
-                        )
                         Spacer(modifier = Modifier.height(10.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             state.scanStages.forEach { stage ->
@@ -838,7 +630,7 @@ fun FilmStudioConnectionScreen(
         val target = state.websiteRecord?.websiteName ?: "Connected Website"
         DisconnectConfirmDialog(
             targetName = target,
-            detailText = "Disconnecting will remove the connection to $target and clear its in-app browser session cookies. Your saved Lufash AI projects and reference images stay safe.",
+            detailText = "Disconnecting will remove the saved website scan profile for $target. Your saved Lufash AI projects, downloads, and reference images stay safe.",
             onConfirm = {
                 showDisconnectConfirm = false
                 viewModel.disconnect()
@@ -1037,15 +829,15 @@ private fun WebsiteConnectionDashboardCard(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             GlassGradientButton(
                 onClick = onOpenNativeStudio,
-                enabled = discoveredModelsCount > 0,
+                enabled = true,
                 fullWidth = true,
                 minHeight = 50.dp,
                 modifier = Modifier.testTag("dashboard_open_native_studio_button"),
             ) {
                 Icon(Icons.Filled.MovieCreation, contentDescription = null, modifier = Modifier.size(18.dp))
                 Text(
-                    if (discoveredModelsCount > 0) "OPEN NATIVE MODEL STUDIO ($discoveredModelsCount)"
-                    else "API AUTHORIZATION REQUIRED FOR MODELS"
+                    if (discoveredModelsCount > 0) "OPEN RECREATED STUDIO ($discoveredModelsCount)"
+                    else "OPEN RECREATED STUDIO"
                 )
             }
 

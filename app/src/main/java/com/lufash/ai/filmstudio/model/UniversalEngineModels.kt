@@ -154,6 +154,11 @@ data class LiveScanState(
     val startedAtMillis: Long = 0L,
     val completedAtMillis: Long = 0L,
     val pagesAnalyzedCount: Int = 0,
+    val modulesDiscoveredCount: Int = 0,
+    val modelsDiscoveredCount: Int = 0,
+    val featuresRecreatedCount: Int = 0,
+    val unsupportedFeaturesCount: Int = 0,
+    val scanErrorCount: Int = 0,
     val currentStageLabel: String = "",
     val cancelRequested: Boolean = false,
 )

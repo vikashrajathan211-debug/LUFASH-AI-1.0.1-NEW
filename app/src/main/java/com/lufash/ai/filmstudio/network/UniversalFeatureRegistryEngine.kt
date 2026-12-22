@@ -128,10 +128,10 @@ object UniversalFeatureRegistryEngine {
                     },
                     classification = classification,
                     integrationStatus = when (classification) {
-                        FeatureClassification.FULLY_INTEGRATABLE -> "Ready (Native API)"
-                        FeatureClassification.PARTIALLY_SUPPORTED -> "UI Ready · Needs Official API"
-                        FeatureClassification.BROWSER_WORKSPACE_ONLY -> "No Authorized Native API"
-                        FeatureClassification.AUTHENTICATION_REQUIRED -> "API Authorization Required"
+                        FeatureClassification.FULLY_INTEGRATABLE -> "UI Recreated · Spec Only"
+                        FeatureClassification.PARTIALLY_SUPPORTED -> "UI Recreated · Backend Unavailable"
+                        FeatureClassification.BROWSER_WORKSPACE_ONLY -> "Unavailable · Auth Required"
+                        FeatureClassification.AUTHENTICATION_REQUIRED -> "Unavailable · Auth Required"
                         FeatureClassification.UNSUPPORTED -> "Not Exposed Publicly"
                     },
                     sourcePageUrl = report.resolvedUrl,
@@ -140,20 +140,20 @@ object UniversalFeatureRegistryEngine {
             )
         }
 
-        // Register honest API limitation notice when no native API spec is exposed (never fake a browser screen)
+        // Register honest execution-backend notice when no authorized backend is connected (never fake generation)
         if (!hasOpenApiModels) {
             rawEntries.add(
                 FeatureRegistryEntry(
                     id = "native_api_requirement",
-                    name = "${report.websiteName} Native API Access",
-                    description = "Lufash AI does not embed external websites in a browser or WebView. Connect an official API token or authorized backend proxy to import models and execute generations natively.",
+                    name = "${report.websiteName} Remote Execution",
+                    description = "Lufash AI recreates publicly discovered modules inside its native interface and never embeds external websites in a browser or WebView. Remote generation is unavailable because no authorized execution backend is connected.",
                     uiType = FeatureUiType.BROWSER_WORKSPACE,
-                    requiredInputs = listOf("Official API Token or Authorized Backend Proxy"),
-                    outputType = "Native AI Models & Jobs",
+                    requiredInputs = listOf("Authorized Execution Backend"),
+                    outputType = "Unavailable Until Authorized",
                     authRequired = true,
                     executionMethod = WebsiteIntegrationMethod.NO_AUTHORIZED_API,
                     classification = FeatureClassification.BROWSER_WORKSPACE_ONLY,
-                    integrationStatus = "No Authorized Native API",
+                    integrationStatus = "Unavailable · Auth Required",
                     sourcePageUrl = report.resolvedUrl,
                 )
             )

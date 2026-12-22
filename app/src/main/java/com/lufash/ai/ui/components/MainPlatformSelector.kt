@@ -28,7 +28,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LinkOff
@@ -64,7 +63,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lufash.ai.filmstudio.model.FilmStudioUiState
 import com.lufash.ai.filmstudio.model.NativeIntegrationPhase
-import com.lufash.ai.filmstudio.model.ScanStageStatus
 import com.lufash.ai.filmstudio.viewmodel.FilmStudioViewModel
 import com.lufash.ai.model.DeviceCompatibilityReport
 import com.lufash.ai.network.OnlineConnectionState
@@ -82,8 +80,8 @@ enum class MainPlatformOption(val title: String, val subtitle: String, val icon:
         icon = Icons.Filled.Smartphone,
     ),
     CONNECT_WEBSITE(
-        title = "Connect Website",
-        subtitle = "Connect official API / website backend natively",
+        title = "Website Scanner",
+        subtitle = "Scan public pages & recreate modules natively",
         icon = Icons.Filled.Language,
     ),
 }
@@ -371,19 +369,6 @@ fun MainPlatformSelector(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    val vg = filmState.vidoGridStatus
-                                    if (vg != null && record.host.contains("vidogrid", ignoreCase = true)) {
-                                        Text(
-                                            text = buildString {
-                                                append("Plan: ${vg.planName}")
-                                                vg.remainingCredits?.let { append(" · $it credits") }
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (vg.freeApiAccessSupported == false) LufashColors.StatusWarning else LufashColors.AccentCyan,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
                                 }
                                 val phaseTone = when (record.integrationPhase) {
                                     NativeIntegrationPhase.NATIVE_INTEGRATION_COMPLETE,
@@ -479,7 +464,7 @@ fun MainPlatformSelector(
                                 }
                             } else {
                                 Text(
-                                    text = "No authorized native models loaded yet. Add an official API token or authorized backend proxy to import models into Lufash AI.",
+                                    text = "No public model specs discovered yet. Recreated modules appear in Studio; remote generation is unavailable without an authorized execution backend.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = LufashColors.StatusWarning,
                                 )
@@ -488,7 +473,7 @@ fun MainPlatformSelector(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                if (filmState.models.isNotEmpty() && onOpenConnectedWebsite != null) {
+                                if (onOpenConnectedWebsite != null) {
                                     GlassGradientButton(
                                         onClick = onOpenConnectedWebsite,
                                         minHeight = 48.dp,
@@ -496,17 +481,17 @@ fun MainPlatformSelector(
                                         modifier = Modifier.testTag("inline_open_studio_button"),
                                     ) {
                                         Icon(Icons.Filled.MovieCreation, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Text("Native Studio")
+                                        Text("Open Studio")
                                     }
                                 } else {
                                     GlassGradientButton(
                                         onClick = { onOpenWebsiteConnectionScreen?.invoke() ?: onOpenManageConnection() },
                                         minHeight = 48.dp,
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                        modifier = Modifier.testTag("inline_connect_api_button"),
+                                        modifier = Modifier.testTag("inline_open_scanner_button"),
                                     ) {
-                                        Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Text("Connect API")
+                                        Icon(Icons.Filled.Language, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Text("Scanner")
                                     }
                                 }
                                 GlassGradientButton(
@@ -580,17 +565,20 @@ fun MainPlatformSelector(
                                     .testTag("inline_website_username_input"),
                             )
                             Text(
-                                text = "No browser or WebView is used. Add an optional official API token on the full Connection screen to load models natively.",
+                                text = "Scans accessible public pages and recreates supported modules natively — no browser, WebView, password, or API key required.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = LufashColors.InkMuted,
                             )
                             if (filmState.isScanning) {
-                                val done = filmState.scanStages.count { it.status == ScanStageStatus.COMPLETED }
                                 LinearProgressIndicator(
-                                    progress = { done.toFloat() / filmState.scanStages.size.coerceAtLeast(1) },
                                     modifier = Modifier.fillMaxWidth().height(5.dp),
                                     color = LufashColors.AccentViolet,
                                     trackColor = LufashColors.SlateBorder,
+                                )
+                                Text(
+                                    text = "${filmState.liveScan.pagesAnalyzedCount} page(s) analyzed · ${filmState.liveScan.modulesDiscoveredCount} module(s) discovered",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LufashColors.InkMuted,
                                 )
                             }
                             if (!filmState.scanError.isNullOrBlank()) {
@@ -632,10 +620,10 @@ fun MainPlatformSelector(
                                     variant = GlassButtonVariant.Subtle,
                                     fullWidth = true,
                                     minHeight = 48.dp,
-                                    modifier = Modifier.testTag("inline_vidogrid_oauth_shortcut"),
+                                    modifier = Modifier.testTag("inline_open_full_scanner_button"),
                                 ) {
-                                    Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Text("Connect VidoGrid Account (Free OAuth)")
+                                    Icon(Icons.Filled.Language, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Text("Open Website Scanner")
                                 }
                             }
                         }

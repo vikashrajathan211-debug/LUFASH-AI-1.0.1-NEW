@@ -8,6 +8,7 @@ import com.lufash.ai.filmstudio.model.FeatureUiType
 import com.lufash.ai.filmstudio.model.FilmStudioModel
 import com.lufash.ai.filmstudio.model.LiveGenerationStage
 import com.lufash.ai.filmstudio.model.LiveProcessingJob
+import com.lufash.ai.filmstudio.model.LiveScanState
 import com.lufash.ai.filmstudio.model.ProviderType
 import com.lufash.ai.filmstudio.model.WebsiteCompatibilityReport
 import com.lufash.ai.filmstudio.model.WebsiteFeatureCategory
@@ -175,5 +176,17 @@ class UniversalEngineAndLiveJobTest {
         assertEquals(LiveGenerationStage.CANCELLED, confirmed.stage)
         assertTrue(confirmed.isTerminal)
         assertEquals(15_000L, confirmed.completedAtMillis)
+    }
+
+    @Test
+    fun liveScanState_usesRealZeroDefaultCounters() {
+        val state = LiveScanState()
+        assertFalse(state.isScanning)
+        assertEquals(0, state.pagesAnalyzedCount)
+        assertEquals(0, state.modulesDiscoveredCount)
+        assertEquals(0, state.modelsDiscoveredCount)
+        assertEquals(0, state.featuresRecreatedCount)
+        assertEquals(0, state.unsupportedFeaturesCount)
+        assertEquals(0, state.scanErrorCount)
     }
 }

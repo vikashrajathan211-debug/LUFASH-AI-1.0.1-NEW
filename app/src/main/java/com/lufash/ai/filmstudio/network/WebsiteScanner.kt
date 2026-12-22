@@ -2,7 +2,9 @@ package com.lufash.ai.filmstudio.network
 
 import android.content.Context
 import com.lufash.ai.filmstudio.model.ConnectionHealth
+import com.lufash.ai.filmstudio.model.FeatureClassification
 import com.lufash.ai.filmstudio.model.FilmStudioModel
+import com.lufash.ai.filmstudio.model.LiveScanState
 import com.lufash.ai.filmstudio.model.NativeIntegrationPhase
 import com.lufash.ai.filmstudio.model.ProviderConnection
 import com.lufash.ai.filmstudio.model.ProviderType
@@ -26,6 +28,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -46,17 +49,20 @@ sealed interface ScanOutcome {
         val failedStageOrder: Int,
         val errorType: WebsiteScanErrorType,
         val reason: String,
+        val pagesAnalyzed: Int = 0,
+        val scanErrors: Int = 1,
     ) : ScanOutcome
 }
 
 /**
- * Real internet-based Website Scanning & Compatibility Engine.
- * Works with Website Link + exact case-preserved Website Username (no user API key required).
- * Never fakes reachability, never scrapes private account data, and never bypasses CAPTCHAs.
+ * Pure Public Website Scanner & Native Studio Recreation Engine.
+ * Works with Website URL + exact case-preserved Username (no passwords, no API tokens, no WebView/browser).
+ * Never fakes reachability, never invents unavailable models/features, and never reports fabricated percentages.
  */
 object WebsiteScanner {
 
     private val safeJson = Json { ignoreUnknownKeys = true; isLenient = true }
+    private const val MAX_ADDITIONAL_PUBLIC_PAGES = 5
 
     suspend fun runWebsiteScan(
         context: Context,
@@ -64,13 +70,38 @@ object WebsiteScanner {
         exactUsername: String,
         store: SecureCredentialStore,
         previousRecord: WebsiteConnectionRecord? = null,
-        authorizedApiToken: String = "",
-        proxyUrl: String = "",
         previousModels: List<FilmStudioModel> = emptyList(),
         onStagesUpdated: (List<ScanStageState>) -> Unit,
-        onPageAnalyzed: (Int, String) -> Unit = { _, _ -> },
+        onProgressUpdate: (LiveScanState) -> Unit = {},
     ): ScanOutcome {
         val stages = defaultScanStages().toMutableList()
+        val scanStartedAt = System.currentTimeMillis()
+        var pagesAnalyzed = 0
+        var modulesDiscovered = 0
+        var modelsDiscovered = 0
+        var featuresRecreated = 0
+        var unsupportedFeatures = 0
+        var scanErrors = 0
+        var currentLabel = "Starting website verification…"
+
+        fun emitProgress(isRunning: Boolean = true, label: String = currentLabel, completedAt: Long = 0L) {
+            currentLabel = label
+            onProgressUpdate(
+                LiveScanState(
+                    isScanning = isRunning,
+                    startedAtMillis = scanStartedAt,
+                    completedAtMillis = completedAt,
+                    pagesAnalyzedCount = pagesAnalyzed,
+                    modulesDiscoveredCount = modulesDiscovered,
+                    modelsDiscoveredCount = modelsDiscovered,
+                    featuresRecreatedCount = featuresRecreated,
+                    unsupportedFeaturesCount = unsupportedFeatures,
+                    scanErrorCount = scanErrors,
+                    currentStageLabel = currentLabel,
+                    cancelRequested = false,
+                )
+            )
+        }
 
         fun mark(order: Int, status: ScanStageStatus, detail: String = "") {
             val idx = order - 1
@@ -78,51 +109,64 @@ object WebsiteScanner {
                 stages[idx] = stages[idx].copy(status = status, detail = detail)
                 onStagesUpdated(stages.toList())
             }
+            if (status == ScanStageStatus.PROCESSING) {
+                emitProgress(label = stages.getOrNull(idx)?.title ?: currentLabel)
+            }
         }
 
         // Stage 1: Validate Website URL & exact username
         mark(1, ScanStageStatus.PROCESSING, "Validating HTTPS URL format & host safety")
         val urlCheck = UrlSecurityValidator.validateHttpsUrl(rawWebsiteUrl)
         if (urlCheck is UrlValidationResult.Invalid) {
+            scanErrors += 1
             mark(1, ScanStageStatus.FAILED, urlCheck.reason)
-            return ScanOutcome.Failure(1, WebsiteScanErrorType.INVALID_URL, urlCheck.reason)
+            emitProgress(isRunning = false, label = "Invalid website URL", completedAt = System.currentTimeMillis())
+            return ScanOutcome.Failure(1, WebsiteScanErrorType.INVALID_URL, urlCheck.reason, pagesAnalyzed, scanErrors)
         }
         val validUrl = urlCheck as UrlValidationResult.Valid
 
-        // Preserve exact spelling & case — only reject empty/whitespace-only or suspicious control chars
+        // Preserve exact spelling & case — only reject blank or control characters
         if (exactUsername.isBlank()) {
             val msg = "Enter your existing website username (exact spelling and uppercase/lowercase preserved)."
+            scanErrors += 1
             mark(1, ScanStageStatus.FAILED, msg)
-            return ScanOutcome.Failure(1, WebsiteScanErrorType.INVALID_USERNAME, msg)
+            emitProgress(isRunning = false, label = "Missing username", completedAt = System.currentTimeMillis())
+            return ScanOutcome.Failure(1, WebsiteScanErrorType.INVALID_USERNAME, msg, pagesAnalyzed, scanErrors)
         }
         if (exactUsername.any { it.isISOControl() }) {
             val msg = "Username contains invalid control characters."
+            scanErrors += 1
             mark(1, ScanStageStatus.FAILED, msg)
-            return ScanOutcome.Failure(1, WebsiteScanErrorType.INVALID_USERNAME, msg)
+            emitProgress(isRunning = false, label = "Invalid username", completedAt = System.currentTimeMillis())
+            return ScanOutcome.Failure(1, WebsiteScanErrorType.INVALID_USERNAME, msg, pagesAnalyzed, scanErrors)
         }
         mark(1, ScanStageStatus.COMPLETED, "Target: ${validUrl.host} · Account: $exactUsername")
 
-        // Stage 2: Verify real device internet connectivity (Wi-Fi / 4G / 5G)
+        // Stage 2: Verify active device internet connectivity (Wi-Fi / 4G / 5G)
         mark(2, ScanStageStatus.PROCESSING, "Checking active Wi-Fi / mobile data connection")
         if (!OnlineConnectivityMonitor.hasActiveInternet(context)) {
             val msg = "No active internet connection detected. Turn on Wi-Fi or mobile data (4G/5G) and try again."
+            scanErrors += 1
             mark(2, ScanStageStatus.FAILED, msg)
-            return ScanOutcome.Failure(2, WebsiteScanErrorType.NO_INTERNET, msg)
+            emitProgress(isRunning = false, label = "No internet connection", completedAt = System.currentTimeMillis())
+            return ScanOutcome.Failure(2, WebsiteScanErrorType.NO_INTERNET, msg, pagesAnalyzed, scanErrors)
         }
         mark(2, ScanStageStatus.COMPLETED, "Internet connected")
 
-        // Stage 3: Public DNS resolution & safety check
+        // Stage 3: Public DNS resolution & SSRF safety check
         mark(3, ScanStageStatus.PROCESSING, "Resolving public DNS for ${validUrl.host}")
         val dnsError = withContext(Dispatchers.IO) {
             UrlSecurityValidator.verifyPublicHostResolution(validUrl.host)
         }
         if (dnsError != null) {
+            scanErrors += 1
             mark(3, ScanStageStatus.FAILED, dnsError)
-            return ScanOutcome.Failure(3, WebsiteScanErrorType.WEBSITE_UNAVAILABLE, dnsError)
+            emitProgress(isRunning = false, label = "DNS verification failed", completedAt = System.currentTimeMillis())
+            return ScanOutcome.Failure(3, WebsiteScanErrorType.WEBSITE_UNAVAILABLE, dnsError, pagesAnalyzed, scanErrors)
         }
         mark(3, ScanStageStatus.COMPLETED, "Public host verified")
 
-        // Stage 4: Connect via HTTPS & resolve redirects safely
+        // Stage 4: Connect via HTTPS & follow safe redirects
         mark(4, ScanStageStatus.PROCESSING, "Opening HTTPS connection & following safe redirects")
         val pageResult = HttpExecutor.request(
             method = "GET",
@@ -131,10 +175,15 @@ object WebsiteScanner {
         )
         val pageResponse = pageResult.getOrElse { err ->
             val (type, message) = classifyNetworkError(err, validUrl.host)
+            scanErrors += 1
             mark(4, ScanStageStatus.FAILED, message)
-            return ScanOutcome.Failure(4, type, message)
+            emitProgress(isRunning = false, label = type.title, completedAt = System.currentTimeMillis())
+            return ScanOutcome.Failure(4, type, message, pagesAnalyzed, scanErrors)
         }
-        val finalHost = runCatching { java.net.URI(pageResponse.finalUrl).host }.getOrNull().orEmpty().ifBlank { validUrl.host }
+        val finalHost = runCatching { java.net.URI(pageResponse.finalUrl).host }
+            .getOrNull()
+            .orEmpty()
+            .ifBlank { validUrl.host }
         val redirectInfo = if (pageResponse.redirectChain.isNotEmpty()) {
             "Redirected (${pageResponse.redirectChain.size}) → $finalHost"
         } else {
@@ -152,12 +201,20 @@ object WebsiteScanner {
         mark(
             5,
             ScanStageStatus.COMPLETED,
-            if (robotsBlocks) "Automated crawling restricted — session mode recommended" else "Public inspection permitted",
+            if (robotsBlocks) "Automated crawling restricted by robots.txt" else "Public inspection permitted",
         )
 
-        // Stage 6: Check for public OpenAPI / AI manifest metadata (if exposed without auth)
+        // Stage 6: Probe public OpenAPI / Swagger / AI plugin manifest
         mark(6, ScanStageStatus.PROCESSING, "Checking public OpenAPI / app manifest")
         val (openApiUrl, openApiModels) = probePublicOpenApi(baseOrigin)
+        modelsDiscovered = openApiModels.size
+        emitProgress(
+            label = if (openApiModels.isNotEmpty()) {
+                "Found $modelsDiscovered public spec model(s)"
+            } else {
+                "No public OpenAPI spec exposed"
+            },
+        )
         mark(
             6,
             ScanStageStatus.COMPLETED,
@@ -166,11 +223,13 @@ object WebsiteScanner {
 
         currentCoroutineContext().ensureActive()
         val analyzedPages = mutableListOf(pageResponse.finalUrl)
-        onPageAnalyzed(analyzedPages.size, "Analyzed home page: $finalHost")
+        pagesAnalyzed = analyzedPages.size
+        emitProgress(label = "Analyzed home page: $finalHost")
 
-        // Stage 7: Analyze real HTML metadata, crawl up to 3 permitted public pages, build UniversalWebsiteProfile
-        mark(7, ScanStageStatus.PROCESSING, "Analyzing accessible public pages & building Feature Registry")
-        val initialReport: WebsiteCompatibilityReport = WebsiteHtmlAnalyzer.analyzePublicWebsiteResponse(
+        // Stage 7: Analyze real HTML metadata & crawl up to 5 permitted public pages
+        mark(7, ScanStageStatus.PROCESSING, "Crawling accessible public pages & discovering modules")
+        val combinedBody = StringBuilder(pageResponse.body)
+        val homeReport = WebsiteHtmlAnalyzer.analyzePublicWebsiteResponse(
             originalUrl = validUrl.fullUrl,
             finalUrl = pageResponse.finalUrl,
             redirectChain = pageResponse.redirectChain,
@@ -184,8 +243,8 @@ object WebsiteScanner {
         )
 
         val integrationErrors = mutableListOf<String>()
-        if (!robotsBlocks && !initialReport.botProtectionDetected) {
-            val candidatePages = (initialReport.publicPagesFound + initialReport.documentationUrls)
+        if (!robotsBlocks && !homeReport.botProtectionDetected) {
+            val candidatePages = (homeReport.publicPagesFound + homeReport.documentationUrls)
                 .distinct()
                 .filter { candidate ->
                     val candidateHost = runCatching { java.net.URI(candidate).host }.getOrNull().orEmpty()
@@ -193,10 +252,12 @@ object WebsiteScanner {
                         UrlSecurityValidator.isSameSiteOrSubdomain(finalHost, candidateHost) &&
                         candidate.startsWith("https://", ignoreCase = true)
                 }
-                .take(3)
+                .take(MAX_ADDITIONAL_PUBLIC_PAGES)
 
             for (subUrl in candidatePages) {
                 currentCoroutineContext().ensureActive()
+                val shortName = subUrl.removePrefix("https://").take(42)
+                emitProgress(label = "Inspecting $shortName…")
                 val subResp = HttpExecutor.request(
                     method = "GET",
                     urlString = subUrl,
@@ -205,16 +266,41 @@ object WebsiteScanner {
                 subResp.onSuccess { ok ->
                     if (ok.isSuccessful) {
                         analyzedPages.add(ok.finalUrl)
-                        onPageAnalyzed(analyzedPages.size, "Analyzed ${ok.finalUrl.removePrefix("https://").take(42)}")
+                        pagesAnalyzed = analyzedPages.size
+                        // Keep combined HTML bounded so memory stays light while still scanning subpage capabilities
+                        if (combinedBody.length < 400_000 && ok.body.isNotBlank()) {
+                            combinedBody.append('\n').append(ok.body.take(80_000))
+                        }
+                        emitProgress(label = "Analyzed $shortName")
                     } else {
-                        integrationErrors.add("HTTP ${ok.code} on ${subUrl.removePrefix("https://").take(48)}")
+                        scanErrors += 1
+                        integrationErrors.add("HTTP ${ok.code} on $shortName")
+                        emitProgress(label = "HTTP ${ok.code} on $shortName")
                     }
                 }.onFailure { err ->
                     if (err is CancellationException) throw err
-                    integrationErrors.add("Could not inspect ${subUrl.removePrefix("https://").take(48)}: ${err.message ?: "Request failed"}")
+                    scanErrors += 1
+                    integrationErrors.add("Could not inspect $shortName: ${err.message ?: "Request failed"}")
+                    emitProgress(label = "Error on $shortName")
                 }
             }
         }
+
+        val initialReport: WebsiteCompatibilityReport = WebsiteHtmlAnalyzer.analyzePublicWebsiteResponse(
+            originalUrl = validUrl.fullUrl,
+            finalUrl = pageResponse.finalUrl,
+            redirectChain = pageResponse.redirectChain,
+            statusCode = pageResponse.code,
+            headers = pageResponse.headers,
+            body = combinedBody.toString(),
+            contentType = pageResponse.contentType,
+            openApiSpecUrl = openApiUrl,
+            openApiModels = openApiModels,
+            robotsBlocksScan = robotsBlocks,
+        ).copy(
+            websiteName = homeReport.websiteName,
+            websiteDescription = homeReport.websiteDescription,
+        )
 
         val universalProfile = UniversalFeatureRegistryEngine.buildProfile(
             report = initialReport,
@@ -223,70 +309,36 @@ object WebsiteScanner {
             analyzedPages = analyzedPages,
             integrationErrors = integrationErrors,
         )
+
+        modulesDiscovered = universalProfile.featureRegistry.size
+        modelsDiscovered = initialReport.models.size
+        featuresRecreated = universalProfile.featureRegistry.count {
+            it.classification == FeatureClassification.FULLY_INTEGRATABLE ||
+                it.classification == FeatureClassification.PARTIALLY_SUPPORTED
+        }
+        unsupportedFeatures = universalProfile.unsupportedCount + universalProfile.browserOnlyCount + universalProfile.authRequiredCount
+
+        emitProgress(label = "Discovered $modulesDiscovered module(s) · $modelsDiscovered model(s)")
         mark(
             7,
             ScanStageStatus.COMPLETED,
-            "${initialReport.websiteName} · ${analyzedPages.size} page(s) · ${universalProfile.featureRegistry.size} feature(s)",
+            "${initialReport.websiteName} · $pagesAnalyzed page(s) · $modulesDiscovered module(s)",
         )
 
-        // Stage 8: Authenticate via official API token / proxy (if provided), discover exact account models, & sync diff
-        mark(8, ScanStageStatus.PROCESSING, "Running native API discovery & catalog sync")
+        // Stage 8: Recreate native spec-only model catalog & compute diff against previous scan
+        mark(8, ScanStageStatus.PROCESSING, "Recreating native studio profile & comparing previous scan")
         val isSameSite = previousRecord != null &&
             UrlSecurityValidator.isSameSiteOrSubdomain(previousRecord.host, initialReport.host)
         val previousReport = if (isSameSite) previousRecord?.latestReport else null
         val diff = WebsiteHtmlAnalyzer.computeScanDiff(previousReport, initialReport)
 
-        val trimmedProxy = proxyUrl.trim()
-        val effectiveProxy = if (trimmedProxy.isNotBlank()) {
-            val check = UrlSecurityValidator.validateHttpsUrl(trimmedProxy)
-            if (check is UrlValidationResult.Valid) check.normalizedBaseUrl else ""
-        } else {
-            ""
-        }
-
-        val freshToken = authorizedApiToken.trim()
-        val activeToken = when {
-            freshToken.isNotBlank() -> freshToken
-            isSameSite -> store.loadApiKey().orEmpty()
-            else -> ""
-        }
-
-        var apiAuthError = ""
-        var discoveredNativeModels = emptyList<FilmStudioModel>()
-        var apiProviderType = ProviderAdapterFactory.resolveProviderType(validUrl.fullUrl, effectiveProxy)
-        var apiBaseUrl = effectiveProxy.ifBlank { baseOrigin }
-        var resolvedProviderName = initialReport.websiteName
-        var apiAuthenticated = false
-
-        if (activeToken.isNotBlank()) {
-            onPageAnalyzed(analyzedPages.size, "Authenticating with authorized API…")
-            val adapter = ProviderAdapterFactory.getAdapter(apiProviderType)
-            val discovery = adapter.discover(validUrl.fullUrl, apiBaseUrl, activeToken)
-            if (discovery.models.isNotEmpty()) {
-                apiAuthenticated = true
-                apiBaseUrl = discovery.apiBaseUrl.ifBlank { apiBaseUrl }
-                resolvedProviderName = discovery.providerName.ifBlank { initialReport.websiteName }
-                discoveredNativeModels = discovery.models
-                if (freshToken.isNotBlank()) {
-                    store.saveApiKey(freshToken) // Android Keystore AES-256-GCM only
-                }
-            } else {
-                apiAuthError = discovery.errorMessage.ifBlank {
-                    "Connected service did not return any authorized video models."
-                }
-                if (freshToken.isNotBlank()) {
-                    store.saveApiKey(freshToken)
-                }
-            }
-        }
-
-        val specFallbackModels = initialReport.models.map { cap ->
+        val specModels = initialReport.models.map { cap ->
             FilmStudioModel(
                 id = cap.id,
                 name = cap.name,
                 version = "Public Spec",
                 providerName = initialReport.websiteName,
-                providerType = ProviderType.OPENAI_COMPAT,
+                providerType = ProviderType.PUBLIC_SCANNER,
                 supportsTextToVideo = cap.supportsTextToVideo ?: true,
                 supportsImageToVideo = cap.supportsImageToVideo ?: false,
                 supportsFirstFrame = cap.supportsFirstFrame ?: false,
@@ -298,54 +350,37 @@ object WebsiteScanner {
                 supportedImageFormats = cap.supportedImageFormats,
                 maxFileSizeMb = cap.maxFileSizeMb,
                 description = cap.notes,
-                accountAccessStatus = if (apiAuthenticated) "Authorized API" else "Public Spec (Auth Required)",
+                accountAccessStatus = "Public Spec (Execution Unavailable)",
+                availabilityStatus = "Unavailable (No Backend)",
+                authRequired = true,
             )
         }
 
-        val finalModels = if (discoveredNativeModels.isNotEmpty()) discoveredNativeModels else specFallbackModels
+        modelsDiscovered = specModels.size
         val modelCatalogDiff = WebsiteHtmlAnalyzer.computeModelCatalogDiff(
             previousModels = if (isSameSite) previousModels else emptyList(),
-            currentModels = finalModels,
+            currentModels = specModels,
             comparedAgainstMillis = if (isSameSite) previousRecord?.lastScanMillis ?: 0L else 0L,
         )
 
-        val integrationMethod = when {
-            effectiveProxy.isNotBlank() && apiAuthenticated -> WebsiteIntegrationMethod.AUTHORIZED_BACKEND_PROXY
-            apiAuthenticated || finalModels.isNotEmpty() -> WebsiteIntegrationMethod.NATIVE_OFFICIAL_API
-            else -> WebsiteIntegrationMethod.NO_AUTHORIZED_API
-        }
-
+        val integrationMethod = WebsiteIntegrationMethod.NO_AUTHORIZED_API
         val integrationPhase = when {
-            apiAuthenticated && discoveredNativeModels.isNotEmpty() -> NativeIntegrationPhase.NATIVE_INTEGRATION_COMPLETE
-            apiAuthError.isNotBlank() -> NativeIntegrationPhase.CONNECTION_FAILED
-            specFallbackModels.isNotEmpty() -> NativeIntegrationPhase.MODELS_DISCOVERED
-            initialReport.botProtectionDetected -> NativeIntegrationPhase.API_INTEGRATION_REQUIRED
+            specModels.isNotEmpty() -> NativeIntegrationPhase.MODELS_DISCOVERED
+            featuresRecreated > 0 -> NativeIntegrationPhase.PARTIALLY_INTEGRATED
             else -> NativeIntegrationPhase.API_INTEGRATION_REQUIRED
         }
 
-        val finalAuthState = when {
-            apiAuthenticated -> WebsiteAuthVerificationState.SESSION_AUTHORIZED
-            apiAuthError.isNotBlank() -> WebsiteAuthVerificationState.AUTH_EXPIRED
-            else -> initialReport.authVerificationState
-        }
-
-        val enrichedErrors = buildList {
-            addAll(universalProfile.integrationErrors)
-            if (apiAuthError.isNotBlank()) add(apiAuthError)
-        }
-        val finalProfile = universalProfile.copy(integrationErrors = enrichedErrors)
+        val finalAuthState = initialReport.authVerificationState
         val finalReport = initialReport.copy(
             authVerificationState = finalAuthState,
             integrationMethod = integrationMethod,
-            unsupportedReasons = if (apiAuthError.isNotBlank()) {
-                (initialReport.unsupportedReasons + apiAuthError).distinct()
-            } else {
-                initialReport.unsupportedReasons
-            },
             scanSummary = when {
-                apiAuthenticated -> "Native API connected. Discovered ${finalModels.size} authorized model(s) from $resolvedProviderName."
-                apiAuthError.isNotBlank() -> "Deep analysis complete, but API authorization failed: $apiAuthError"
-                specFallbackModels.isNotEmpty() -> "Discovered ${specFallbackModels.size} model(s) from public spec. Add an authorized API token to run generations natively."
+                specModels.isNotEmpty() ->
+                    "Scanned $pagesAnalyzed public page(s) and discovered ${specModels.size} model spec(s) plus $modulesDiscovered module(s). UI recreated natively inside Lufash AI; remote video generation is unavailable without an authorized execution backend."
+                featuresRecreated > 0 ->
+                    "Scanned $pagesAnalyzed public page(s) and recreated $featuresRecreated module(s) inside Lufash AI. No public model specs were exposed, and remote video generation requires an authorized execution backend."
+                initialReport.botProtectionDetected ->
+                    "The site returned bot protection / access restrictions. Public scan stopped politely without bypassing controls."
                 else -> initialReport.scanSummary
             },
         )
@@ -354,7 +389,7 @@ object WebsiteScanner {
             websiteUrl = validUrl.fullUrl,
             resolvedUrl = finalReport.resolvedUrl,
             host = finalReport.host,
-            websiteName = resolvedProviderName,
+            websiteName = finalReport.websiteName,
             username = exactUsername, // Strictly case-preserved
             integrationMethod = integrationMethod,
             authState = finalAuthState,
@@ -363,51 +398,51 @@ object WebsiteScanner {
             previousReport = previousReport,
             lastDiff = diff,
             importedFeatureIds = if (isSameSite) previousRecord?.importedFeatureIds.orEmpty() else emptyList(),
-            sessionVerifiedAtMillis = if (apiAuthenticated) finalReport.scanTimestampMillis else 0L,
-            universalProfile = finalProfile,
+            sessionVerifiedAtMillis = 0L,
+            universalProfile = universalProfile,
             integrationPhase = integrationPhase,
             modelCatalogDiff = modelCatalogDiff,
-            discoveredModelCount = finalModels.size,
+            discoveredModelCount = specModels.size,
         )
 
-        val maskedHint = if (activeToken.isNotBlank()) store.maskApiKey(activeToken) else ""
-        val legacyConnection = ProviderConnection(
+        val connectionRecord = ProviderConnection(
             websiteUrl = record.resolvedUrl,
-            proxyUrl = effectiveProxy,
-            providerName = resolvedProviderName,
-            providerType = apiProviderType,
-            apiBaseUrl = apiBaseUrl,
-            health = when {
-                apiAuthenticated -> ConnectionHealth.CONNECTED
-                apiAuthError.isNotBlank() -> ConnectionHealth.ISSUE
-                else -> ConnectionHealth.ISSUE
-            },
-            authStatus = integrationPhase.label,
+            proxyUrl = "",
+            providerName = finalReport.websiteName,
+            providerType = ProviderType.PUBLIC_SCANNER,
+            apiBaseUrl = baseOrigin,
+            health = ConnectionHealth.ISSUE,
+            authStatus = "Public Scan Complete · Execution Unavailable",
             lastSuccessfulScanMillis = record.lastScanMillis,
-            modelCount = finalModels.size,
-            lastErrorMessage = if (apiAuthenticated) "" else apiAuthError.ifBlank { finalReport.scanSummary },
-            apiKeyHint = maskedHint,
+            modelCount = specModels.size,
+            lastErrorMessage = finalReport.scanSummary,
+            apiKeyHint = "",
         )
 
         store.saveWebsiteConnectionRecord(record)
-        store.saveConnection(legacyConnection)
-        store.saveDiscoveredModels(finalModels)
+        store.saveConnection(connectionRecord)
+        store.saveDiscoveredModels(specModels)
 
+        val doneAt = System.currentTimeMillis()
         mark(
             8,
             ScanStageStatus.COMPLETED,
             when {
-                apiAuthenticated -> "Native integration ready · ${finalModels.size} model(s) imported"
-                modelCatalogDiff?.hasChanges == true -> "Model catalog updated — review sync diff"
-                apiAuthError.isNotBlank() -> "Analysis complete · API auth needs attention"
-                else -> "Analysis complete · Authorized API token needed for native execution"
+                modelCatalogDiff?.hasChanges == true -> "Native studio updated · catalog changes detected"
+                specModels.isNotEmpty() -> "Recreated natively · ${specModels.size} spec model(s) · backend unavailable"
+                else -> "Scan complete · $featuresRecreated recreated · $unsupportedFeatures unavailable"
             },
+        )
+        emitProgress(
+            isRunning = false,
+            label = "Scan complete ($pagesAnalyzed page(s), $modulesDiscovered module(s))",
+            completedAt = doneAt,
         )
 
         return ScanOutcome.Success(
             record = record,
-            connection = legacyConnection,
-            models = finalModels,
+            connection = connectionRecord,
+            models = specModels,
             diff = diff,
         )
     }
@@ -451,7 +486,12 @@ object WebsiteScanner {
                     id = id,
                     name = name,
                     isVerifiedFromPublicSpec = true,
+                    supportsTextToVideo = mo["supportsTextToVideo"]?.jsonPrimitive?.booleanOrNull,
+                    supportsImageToVideo = mo["supportsImageToVideo"]?.jsonPrimitive?.booleanOrNull,
+                    supportsFirstFrame = mo["supportsFirstFrame"]?.jsonPrimitive?.booleanOrNull,
+                    supportsLastFrame = mo["supportsLastFrame"]?.jsonPrimitive?.booleanOrNull,
                     maxReferenceImages = mo["maxReferenceImages"]?.jsonPrimitive?.intOrNull,
+                    notes = mo["description"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 )
             }.orEmpty()
             return candidate to parsed

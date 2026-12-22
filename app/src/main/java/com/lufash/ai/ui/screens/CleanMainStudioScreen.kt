@@ -730,8 +730,8 @@ fun CleanMainStudioScreen(
                                         studioViewModel.startLocalPreflightPipeline()
                                     }
                                     MainPlatformOption.CONNECT_WEBSITE -> {
-                                        if (filmState.websiteRecord == null || filmState.models.isEmpty() || !filmState.hasStoredApiToken) {
-                                            filmViewModel.showToast("Authorized API credentials and synced models are required. Connect natively inside Lufash AI.")
+                                        if (filmState.websiteRecord == null) {
+                                            filmViewModel.showToast("Scan a website first to recreate its supported modules inside Lufash AI.")
                                             onOpenFilmStudioConnection()
                                             return@clickable
                                         }
@@ -830,7 +830,7 @@ fun CleanMainStudioScreen(
         val detail = if (isServerTarget) {
             "This marks the saved Lufash Server configuration as disconnected on this device until you reconnect."
         } else {
-            "Disconnecting will remove the connection to $targetName and clear its encrypted API credentials. Your saved projects and reference images stay safe."
+            "Disconnecting will remove the saved website scan profile for $targetName. Your saved projects, downloads, and reference images stay safe."
         }
         DisconnectConfirmDialog(
             targetName = targetName,

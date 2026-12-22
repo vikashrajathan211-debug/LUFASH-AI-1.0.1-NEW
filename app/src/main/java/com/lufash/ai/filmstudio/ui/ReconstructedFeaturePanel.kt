@@ -152,9 +152,10 @@ private fun FeatureEntryCard(
     entry: FeatureRegistryEntry,
     onOpenFeature: (FeatureRegistryEntry) -> Unit,
 ) {
-    val canOpenNatively = entry.classification == FeatureClassification.FULLY_INTEGRATABLE &&
+    val canOpenNatively = (entry.classification == FeatureClassification.FULLY_INTEGRATABLE ||
+        entry.classification == FeatureClassification.PARTIALLY_SUPPORTED) &&
         entry.uiType != FeatureUiType.DOCS_VIEWER
-    val actionLabel = "Open in Native Studio"
+    val actionLabel = "Open Recreated Module"
 
     Column(
         modifier = Modifier

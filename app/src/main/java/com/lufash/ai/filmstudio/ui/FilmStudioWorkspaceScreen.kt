@@ -68,6 +68,7 @@ import com.lufash.ai.filmstudio.model.FilmStudioSubRoute
 import com.lufash.ai.filmstudio.model.FilmStudioUiState
 import com.lufash.ai.filmstudio.viewmodel.FilmStudioViewModel
 import com.lufash.ai.ui.components.BadgeTone
+import com.lufash.ai.ui.components.DisconnectConfirmDialog
 import com.lufash.ai.ui.components.GlassButtonVariant
 import com.lufash.ai.ui.components.GlassCard
 import com.lufash.ai.ui.components.GlassCardVariant
@@ -179,12 +180,23 @@ fun FilmStudioWorkspaceScreen(
                     onDismissJob = { viewModel.dismissLiveJob(it) },
                 )
 
-                // 6. AVAILABLE AI VIDEO MODELS
-                SectionHeader("AVAILABLE AI VIDEO MODELS", "${state.models.size} authorized")
+                // Honest notice when displaying modules recreated from public website scanning
+                if (state.websiteRecord != null) {
+                    GlassCard(variant = GlassCardVariant.Warning, contentPadding = PaddingValues(14.dp)) {
+                        Text(
+                            text = "Recreated from public scan of ${state.websiteRecord.websiteName}. Remote video generation is unavailable because no authorized execution backend is connected.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LufashColors.StatusWarning,
+                        )
+                    }
+                }
+
+                // 6. DISCOVERED AI VIDEO MODELS
+                SectionHeader("DISCOVERED AI VIDEO MODELS", "${state.models.size} from public spec")
                 if (state.models.isEmpty()) {
                     GlassCard(variant = GlassCardVariant.Warning) {
                         Text(
-                            text = "No authorized video generation models were returned. Open the Connection icon in the top-right to reconnect or switch providers.",
+                            text = "No public video model specifications were exposed during the scan. Recreated interface modules are listed on the Website Scanner report screen.",
                             style = MaterialTheme.typography.bodySmall,
                             color = LufashColors.StatusWarning,
                         )
@@ -561,9 +573,9 @@ fun FilmStudioWorkspaceScreen(
 
     if (showDisconnectConfirm) {
         val provider = state.connection?.providerName ?: "Provider"
-        com.lufash.ai.ui.components.DisconnectConfirmDialog(
+        DisconnectConfirmDialog(
             targetName = provider,
-            detailText = "Disconnecting will remove the saved connection to $provider and clear its encrypted API credentials. You can reconnect anytime.",
+            detailText = "Disconnecting will remove the saved website scan profile for $provider. Your saved projects, downloads, and reference images stay safe.",
             onConfirm = {
                 showDisconnectConfirm = false
                 viewModel.disconnect()
