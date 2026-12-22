@@ -5,11 +5,13 @@ import com.lufash.ai.filmstudio.model.FeatureClassification
 import com.lufash.ai.filmstudio.model.FeatureRegistryEntry
 import com.lufash.ai.filmstudio.model.FeatureSupportStatus
 import com.lufash.ai.filmstudio.model.FeatureUiType
+import com.lufash.ai.filmstudio.model.FilmStudioModel
 import com.lufash.ai.filmstudio.model.LiveGenerationStage
 import com.lufash.ai.filmstudio.model.LiveProcessingJob
 import com.lufash.ai.filmstudio.model.ProviderType
 import com.lufash.ai.filmstudio.model.WebsiteCompatibilityReport
 import com.lufash.ai.filmstudio.model.WebsiteFeatureCategory
+import com.lufash.ai.filmstudio.model.WebsiteIntegrationMethod
 import com.lufash.ai.filmstudio.network.RealTimeJobTracker
 import com.lufash.ai.filmstudio.network.UniversalFeatureRegistryEngine
 import org.junit.Assert.assertEquals
@@ -100,6 +102,26 @@ class UniversalEngineAndLiveJobTest {
         assertEquals(1, profile.browserOnlyCount)
         assertEquals(1, profile.unsupportedCount)
         assertEquals(1, profile.pagesAnalyzedCount)
+        val apiNotice = profile.featureRegistry.firstOrNull { it.id == "native_api_requirement" }
+        assertTrue(apiNotice != null)
+        assertEquals(WebsiteIntegrationMethod.NO_AUTHORIZED_API, apiNotice!!.executionMethod)
+    }
+
+    @Test
+    fun filmStudioModel_resolvedCategoryMapsCapabilitiesAccurately() {
+        val base = FilmStudioModel(
+            id = "m",
+            name = "Model",
+            version = "1",
+            providerName = "API",
+            providerType = ProviderType.OPENAI_COMPAT,
+        )
+        assertEquals("Keyframes", base.copy(supportsFirstFrame = true, supportsLastFrame = true).resolvedCategory)
+        assertEquals("Text & Image to Video", base.copy(supportsTextToVideo = true, supportsImageToVideo = true).resolvedCategory)
+        assertEquals("Image-to-Video", base.copy(supportsTextToVideo = false, supportsImageToVideo = true).resolvedCategory)
+        assertEquals("Text-to-Video", base.copy(supportsTextToVideo = true, supportsImageToVideo = false).resolvedCategory)
+        assertEquals("Other", base.copy(supportsTextToVideo = false, supportsImageToVideo = false).resolvedCategory)
+        assertEquals("Custom Cat", base.copy(category = "Custom Cat").resolvedCategory)
     }
 
     @Test

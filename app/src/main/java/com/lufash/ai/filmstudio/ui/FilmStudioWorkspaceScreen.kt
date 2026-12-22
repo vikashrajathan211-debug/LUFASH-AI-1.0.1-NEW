@@ -190,8 +190,23 @@ fun FilmStudioWorkspaceScreen(
                         )
                     }
                 } else {
+                    if (state.modelCategories.size > 2) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            state.modelCategories.forEach { category ->
+                                GlassChipPill(
+                                    label = category,
+                                    active = state.selectedModelCategory == category,
+                                    onClick = { viewModel.selectModelCategory(category) },
+                                    modifier = Modifier.testTag("model_cat_$category"),
+                                )
+                            }
+                        }
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        state.models.forEach { model ->
+                        state.filteredModels.forEach { model ->
                             FilmStudioModelCard(
                                 model = model,
                                 selected = model.id == selectedModel?.id,
@@ -507,7 +522,7 @@ fun FilmStudioWorkspaceScreen(
                     // 11. GENERATE CINEMATIC VIDEO BUTTON
                     GlassGradientButton(
                         onClick = { viewModel.generateCinematicVideo() },
-                        enabled = state.activeJob == null,
+                        enabled = true,
                         fullWidth = true,
                         minHeight = 54.dp,
                         cornerRadius = 16.dp,
@@ -515,7 +530,7 @@ fun FilmStudioWorkspaceScreen(
                     ) {
                         Icon(Icons.Filled.MovieCreation, contentDescription = null, modifier = Modifier.size(20.dp))
                         Text(
-                            text = if (state.activeJob != null) "GENERATING…" else "GENERATE CINEMATIC VIDEO",
+                            text = "GENERATE CINEMATIC VIDEO",
                             style = MaterialTheme.typography.labelLarge,
                         )
                     }
@@ -534,7 +549,7 @@ fun FilmStudioWorkspaceScreen(
             onDismiss = { viewModel.toggleConnectionSheet(false) },
             onReconnect = { viewModel.rescanWebsite() },
             onOpenWebsite = if (state.websiteRecord != null) {
-                { viewModel.openConnectedWebsite() }
+                { viewModel.openNativeStudioOrConnection() }
             } else null,
             onChangeWebsite = { viewModel.openChangeWebsite() },
             onDisconnect = {
@@ -548,7 +563,7 @@ fun FilmStudioWorkspaceScreen(
         val provider = state.connection?.providerName ?: "Provider"
         com.lufash.ai.ui.components.DisconnectConfirmDialog(
             targetName = provider,
-            detailText = "Disconnecting will remove the saved connection to $provider and clear its in-app browser session cookies. You can reconnect anytime.",
+            detailText = "Disconnecting will remove the saved connection to $provider and clear its encrypted API credentials. You can reconnect anytime.",
             onConfirm = {
                 showDisconnectConfirm = false
                 viewModel.disconnect()

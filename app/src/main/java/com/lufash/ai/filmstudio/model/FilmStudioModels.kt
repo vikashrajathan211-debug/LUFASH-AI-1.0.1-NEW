@@ -55,7 +55,24 @@ data class FilmStudioModel(
     val supportsSeed: Boolean = false,
     val accountAccessStatus: String = "Authorized",
     val endpointPath: String = "",
-)
+    val description: String = "",
+    val category: String = "",
+    val supportedImageFormats: List<String> = emptyList(),
+    val maxFileSizeMb: Int? = null,
+    val availabilityStatus: String = "Available",
+    val authRequired: Boolean = true,
+) {
+    val resolvedCategory: String
+        get() = category.ifBlank {
+            when {
+                supportsFirstFrame && supportsLastFrame -> "Keyframes"
+                supportsImageToVideo && supportsTextToVideo -> "Text & Image to Video"
+                supportsImageToVideo -> "Image-to-Video"
+                supportsTextToVideo -> "Text-to-Video"
+                else -> "Other"
+            }
+        }
+}
 
 @Serializable
 data class ProviderConnection(
@@ -156,7 +173,6 @@ data class FilmStudioDownloadRecord(
 enum class FilmStudioSubRoute {
     CONNECTION,
     WORKSPACE,
-    AUTHORIZED_BROWSER,
     RESULT,
     LIBRARY,
 }
@@ -169,6 +185,10 @@ data class FilmStudioUiState(
     val showConnectionSheet: Boolean = false,
     val websiteUrlInput: String = "",
     val websiteUsernameInput: String = "",
+    val proxyUrlInput: String = "",
+    val apiTokenInput: String = "",
+    val hasStoredApiToken: Boolean = false,
+    val selectedModelCategory: String = "All",
     val isScanning: Boolean = false,
     val scanStages: List<ScanStageState> = defaultScanStages(),
     val scanError: String? = null,
@@ -200,8 +220,6 @@ data class FilmStudioUiState(
     val downloadHistory: List<FilmStudioDownloadRecord> = emptyList(),
     val generationError: String? = null,
     val statusToast: String? = null,
-    val isBrowserLoading: Boolean = false,
-    val activeBrowserUrl: String = "",
     val liveScan: LiveScanState = LiveScanState(),
     val liveJobs: List<LiveProcessingJob> = emptyList(),
 ) {
@@ -213,6 +231,14 @@ data class FilmStudioUiState(
 
     val isAccountVerified: Boolean
         get() = websiteRecord?.isAccountVerified == true
+
+    val modelCategories: List<String>
+        get() = if (models.isEmpty()) emptyList()
+        else listOf("All") + models.map { it.resolvedCategory }.distinct()
+
+    val filteredModels: List<FilmStudioModel>
+        get() = if (selectedModelCategory == "All") models
+        else models.filter { it.resolvedCategory == selectedModelCategory }
 }
 
 fun defaultScanStages(): List<ScanStageState> = listOf(

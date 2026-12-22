@@ -4,16 +4,29 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 enum class WebsiteIntegrationMethod(val label: String) {
-    AUTHORIZED_WEB_SESSION("Authorized Website Session"),
-    NATIVE_OFFICIAL_API("Native Official Integration"),
-    EXTERNAL_BROWSER_ONLY("External Browser Required"),
+    NATIVE_OFFICIAL_API("Authorized Native API"),
+    AUTHORIZED_BACKEND_PROXY("Authorized Backend Proxy"),
+    NO_AUTHORIZED_API("No Authorized Native API"),
+}
+
+@Serializable
+enum class NativeIntegrationPhase(val label: String) {
+    IDLE("Not Connected"),
+    ANALYZING("Deep Analysis Running"),
+    ANALYSIS_COMPLETE("Analysis Complete"),
+    AUTHENTICATION_COMPLETE("Authentication Complete"),
+    MODELS_DISCOVERED("Models Discovered"),
+    NATIVE_INTEGRATION_COMPLETE("Native Integration Complete"),
+    PARTIALLY_INTEGRATED("Partially Integrated"),
+    API_INTEGRATION_REQUIRED("Authorized API Required"),
+    CONNECTION_FAILED("Connection Failed"),
 }
 
 @Serializable
 enum class WebsiteAuthVerificationState(val label: String) {
     UNVERIFIED_LOGIN_REQUIRED("Authorization Required"),
-    PUBLIC_SCAN_ONLY("Public Scan Complete — Sign In to Verify"),
-    SESSION_AUTHORIZED("Account Session Verified"),
+    PUBLIC_SCAN_ONLY("Public Analysis Only — API Auth Needed"),
+    SESSION_AUTHORIZED("Authorized API Connected"),
     BLOCKED_BY_SITE("Automated Scanning Blocked"),
     AUTH_EXPIRED("Authentication Expired"),
 }
@@ -61,7 +74,7 @@ data class DetectedWebsiteFeature(
     val category: WebsiteFeatureCategory,
     val status: FeatureSupportStatus,
     val detail: String,
-    val integrationMethod: WebsiteIntegrationMethod = WebsiteIntegrationMethod.AUTHORIZED_WEB_SESSION,
+    val integrationMethod: WebsiteIntegrationMethod = WebsiteIntegrationMethod.NO_AUTHORIZED_API,
 )
 
 @Serializable
@@ -102,6 +115,17 @@ data class WebsiteScanDiff(
 }
 
 @Serializable
+data class ModelCatalogDiff(
+    val comparedAgainstMillis: Long,
+    val addedModels: List<String> = emptyList(),
+    val removedModels: List<String> = emptyList(),
+    val changedModels: List<String> = emptyList(),
+) {
+    val hasChanges: Boolean
+        get() = addedModels.isNotEmpty() || removedModels.isNotEmpty() || changedModels.isNotEmpty()
+}
+
+@Serializable
 data class WebsiteCompatibilityReport(
     val websiteUrl: String,
     val resolvedUrl: String,
@@ -114,7 +138,7 @@ data class WebsiteCompatibilityReport(
     val embedsInWebViewAllowed: Boolean = true,
     val authRequired: Boolean = true,
     val botProtectionDetected: Boolean = false,
-    val integrationMethod: WebsiteIntegrationMethod = WebsiteIntegrationMethod.AUTHORIZED_WEB_SESSION,
+    val integrationMethod: WebsiteIntegrationMethod = WebsiteIntegrationMethod.NO_AUTHORIZED_API,
     val authVerificationState: WebsiteAuthVerificationState = WebsiteAuthVerificationState.UNVERIFIED_LOGIN_REQUIRED,
     val publicPagesFound: List<String> = emptyList(),
     val documentationUrls: List<String> = emptyList(),
@@ -157,7 +181,14 @@ data class WebsiteConnectionRecord(
     val importedFeatureIds: List<String> = emptyList(),
     val sessionVerifiedAtMillis: Long = 0L,
     val universalProfile: UniversalWebsiteProfile? = null,
+    val integrationPhase: NativeIntegrationPhase = NativeIntegrationPhase.ANALYSIS_COMPLETE,
+    val modelCatalogDiff: ModelCatalogDiff? = null,
+    val discoveredModelCount: Int = 0,
 ) {
     val isAccountVerified: Boolean
         get() = authState == WebsiteAuthVerificationState.SESSION_AUTHORIZED
+
+    val hasNativeApiIntegration: Boolean
+        get() = integrationPhase == NativeIntegrationPhase.NATIVE_INTEGRATION_COMPLETE ||
+            integrationPhase == NativeIntegrationPhase.MODELS_DISCOVERED
 }

@@ -39,12 +39,16 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.SignalCellularAlt
 import androidx.compose.material3.CircularProgressIndicator
@@ -69,12 +73,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lufash.ai.R
 import com.lufash.ai.filmstudio.model.FeatureSupportStatus
 import com.lufash.ai.filmstudio.model.FilmStudioUiState
+import com.lufash.ai.filmstudio.model.ModelCatalogDiff
+import com.lufash.ai.filmstudio.model.NativeIntegrationPhase
 import com.lufash.ai.filmstudio.model.ScanStageStatus
 import com.lufash.ai.filmstudio.model.WebsiteAuthVerificationState
 import com.lufash.ai.filmstudio.model.WebsiteConnectionRecord
@@ -167,14 +175,14 @@ fun FilmStudioConnectionScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (state.websiteRecord != null) {
+            if (state.models.isNotEmpty()) {
                 GlassGradientButton(
-                    onClick = { viewModel.openConnectedWebsite() },
+                    onClick = { viewModel.openNativeStudioOrConnection() },
                     variant = GlassButtonVariant.Subtle,
                     minHeight = 48.dp,
-                    modifier = Modifier.testTag("film_conn_open_site_chip"),
+                    modifier = Modifier.testTag("film_conn_open_studio_chip"),
                 ) {
-                    Text("Open")
+                    Text("Studio")
                 }
             }
         }
@@ -333,9 +341,76 @@ fun FilmStudioConnectionScreen(
                             .testTag("film_website_username_input"),
                     )
 
+                    // Optional Secure Authorized API Token (Android Keystore AES-256-GCM)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    var showToken by remember { mutableStateOf(false) }
+                    Text(
+                        text = "Official API Token (Optional — Required for Native Generation)",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = LufashColors.InkPrimary,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = state.apiTokenInput,
+                        onValueChange = { viewModel.updateApiToken(it) },
+                        placeholder = {
+                            Text(if (state.hasStoredApiToken) "Encrypted token saved — enter to replace" else "Paste official API key / bearer token")
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Filled.Key, contentDescription = null, tint = LufashColors.AccentCyan)
+                        },
+                        trailingIcon = {
+                            IconButton(onClick = { showToken = !showToken }) {
+                                Icon(
+                                    imageVector = if (showToken) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (showToken) "Hide token" else "Show token",
+                                    tint = LufashColors.InkSecondary,
+                                )
+                            }
+                        },
+                        visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                        singleLine = true,
+                        enabled = !state.isScanning,
+                        supportingText = {
+                            Text(
+                                text = "Encrypted in Android Keystore (AES-256-GCM). Never enter raw website login passwords unless using an official API token.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LufashColors.InkMuted,
+                            )
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            capitalization = KeyboardCapitalization.None,
+                            autoCorrectEnabled = false,
+                        ),
+                        colors = textFieldColors,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("film_api_token_input"),
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = state.proxyUrlInput,
+                        onValueChange = { viewModel.updateProxyUrl(it) },
+                        label = { Text("Authorized Backend Proxy URL (Optional)") },
+                        placeholder = { Text("https://your-backend.example.com") },
+                        singleLine = true,
+                        enabled = !state.isScanning,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            capitalization = KeyboardCapitalization.None,
+                            autoCorrectEnabled = false,
+                        ),
+                        colors = textFieldColors,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("film_proxy_url_input"),
+                    )
+
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // Honest Security Note
+                    // Honest Security Note (Zero Browser / Zero WebView)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -348,7 +423,7 @@ fun FilmStudioConnectionScreen(
                     ) {
                         Icon(Icons.Filled.Security, contentDescription = null, tint = LufashColors.StatusSuccess, modifier = Modifier.size(18.dp))
                         Text(
-                            text = "Account passwords are only entered directly on the website's own secure HTTPS sign-in page — never inside Lufash AI.",
+                            text = "Lufash AI integrates natively via official APIs and authorized proxies only — it never opens external websites in a browser or WebView.",
                             style = MaterialTheme.typography.bodySmall,
                             color = LufashColors.InkSecondary,
                         )
@@ -563,10 +638,11 @@ fun FilmStudioConnectionScreen(
                 state.websiteRecord?.let { record ->
                     WebsiteConnectionDashboardCard(
                         record = record,
+                        discoveredModelsCount = state.models.size,
                         isScanning = state.isScanning,
                         onRescan = { viewModel.rescanWebsite() },
                         onImportFeatures = { viewModel.importAvailableFeatures() },
-                        onOpenWebsite = { viewModel.openConnectedWebsite() },
+                        onOpenNativeStudio = { viewModel.openNativeStudioOrConnection() },
                         onRequestDisconnect = { showDisconnectConfirm = true },
                     )
                     record.universalProfile?.let { profile ->
@@ -598,19 +674,21 @@ fun FilmStudioConnectionScreen(
 @Composable
 private fun WebsiteConnectionDashboardCard(
     record: WebsiteConnectionRecord,
+    discoveredModelsCount: Int,
     isScanning: Boolean,
     onRescan: () -> Unit,
     onImportFeatures: () -> Unit,
-    onOpenWebsite: () -> Unit,
+    onOpenNativeStudio: () -> Unit,
     onRequestDisconnect: () -> Unit,
 ) {
     val report = record.latestReport
-    val authTone = when (record.authState) {
-        WebsiteAuthVerificationState.SESSION_AUTHORIZED -> BadgeTone.Success
-        WebsiteAuthVerificationState.PUBLIC_SCAN_ONLY -> BadgeTone.Info
-        WebsiteAuthVerificationState.BLOCKED_BY_SITE,
-        WebsiteAuthVerificationState.AUTH_EXPIRED -> BadgeTone.Error
-        WebsiteAuthVerificationState.UNVERIFIED_LOGIN_REQUIRED -> BadgeTone.Warning
+    val authTone = when (record.integrationPhase) {
+        NativeIntegrationPhase.NATIVE_INTEGRATION_COMPLETE -> BadgeTone.Success
+        NativeIntegrationPhase.MODELS_DISCOVERED,
+        NativeIntegrationPhase.AUTHENTICATION_COMPLETE,
+        NativeIntegrationPhase.PARTIALLY_INTEGRATED -> BadgeTone.Info
+        NativeIntegrationPhase.CONNECTION_FAILED -> BadgeTone.Error
+        else -> BadgeTone.Warning
     }
 
     GlassCard(
@@ -639,7 +717,7 @@ private fun WebsiteConnectionDashboardCard(
             }
             Spacer(modifier = Modifier.width(8.dp))
             StatusBadge(
-                text = if (record.isAccountVerified) "VERIFIED" else "SIGN-IN NEEDED",
+                text = record.integrationPhase.label.uppercase(),
                 tone = authTone,
                 showDot = true,
             )
@@ -657,12 +735,12 @@ private fun WebsiteConnectionDashboardCard(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            DashRow("Connected Username", record.username)
-            DashRow("Connection Status", if (record.isAccountVerified) "Verified Session" else "Public Scan Only")
+            DashRow("Connected Account", record.username)
+            DashRow("Integration Phase", record.integrationPhase.label)
             DashRow("Auth Status", record.authState.label)
             DashRow("Integration Mode", record.integrationMethod.label)
+            DashRow("Models Discovered", "$discoveredModelsCount model(s)")
             DashRow("Last Scan Time", formatFilmTimestamp(record.lastScanMillis))
-            DashRow("Ref Image Limit", report.referenceImageLimitSummary)
             DashRow("Imported Features", "${record.importedFeatureIds.size} imported")
             if (report.redirectChain.isNotEmpty()) {
                 DashRow("Redirects Followed", "${report.redirectChain.size} hop(s)")
@@ -675,6 +753,12 @@ private fun WebsiteConnectionDashboardCard(
             style = MaterialTheme.typography.bodySmall,
             color = LufashColors.InkSecondary,
         )
+
+        // Model Catalog Sync Diff (when rescanned)
+        record.modelCatalogDiff?.takeIf { it.hasChanges }?.let { mDiff ->
+            Spacer(modifier = Modifier.height(10.dp))
+            ModelCatalogDiffCard(diff = mDiff)
+        }
 
         // Rescan Diff Banner (if rescanned)
         record.lastDiff?.takeIf { it.hasChanges }?.let { diff ->
@@ -771,16 +855,20 @@ private fun WebsiteConnectionDashboardCard(
         HorizontalDivider(color = LufashColors.SlateBorder)
         Spacer(modifier = Modifier.height(14.dp))
 
-        // EXACT 4 REQUIRED DASHBOARD CONTROLS
+        // Dashboard Controls — Strict Native Only (No Browser / No WebView)
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             GlassGradientButton(
-                onClick = onOpenWebsite,
+                onClick = onOpenNativeStudio,
+                enabled = discoveredModelsCount > 0,
                 fullWidth = true,
                 minHeight = 50.dp,
-                modifier = Modifier.testTag("dashboard_open_website_button"),
+                modifier = Modifier.testTag("dashboard_open_native_studio_button"),
             ) {
-                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text("OPEN CONNECTED WEBSITE")
+                Icon(Icons.Filled.MovieCreation, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text(
+                    if (discoveredModelsCount > 0) "OPEN NATIVE MODEL STUDIO ($discoveredModelsCount)"
+                    else "API AUTHORIZATION REQUIRED FOR MODELS"
+                )
             }
 
             GlassGradientButton(
@@ -791,7 +879,7 @@ private fun WebsiteConnectionDashboardCard(
                 modifier = Modifier.testTag("dashboard_import_features_button"),
             ) {
                 Icon(Icons.Filled.Download, contentDescription = null, tint = LufashColors.AccentCyan, modifier = Modifier.size(18.dp))
-                Text("IMPORT AVAILABLE FEATURES")
+                Text("SYNC AVAILABLE FEATURES")
             }
 
             Row(
@@ -823,6 +911,28 @@ private fun WebsiteConnectionDashboardCard(
                 Text("DISCONNECT WEBSITE", color = LufashColors.StatusError)
             }
         }
+    }
+}
+
+@Composable
+private fun ModelCatalogDiffCard(diff: ModelCatalogDiff) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(LufashColors.StatusInfoBg)
+            .border(1.dp, LufashColors.StatusInfoBorder, RoundedCornerShape(12.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = "Model Catalog Sync Changes",
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            color = LufashColors.InkPrimary,
+        )
+        diff.addedModels.forEach { Text("+ Added model: $it", style = MaterialTheme.typography.bodySmall, color = LufashColors.StatusSuccess) }
+        diff.removedModels.forEach { Text("− Removed model: $it", style = MaterialTheme.typography.bodySmall, color = LufashColors.StatusError) }
+        diff.changedModels.forEach { Text("• Updated capabilities: $it", style = MaterialTheme.typography.bodySmall, color = LufashColors.AccentCyan) }
     }
 }
 

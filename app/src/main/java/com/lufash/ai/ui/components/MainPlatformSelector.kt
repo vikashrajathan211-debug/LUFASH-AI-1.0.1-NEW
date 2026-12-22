@@ -26,13 +26,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Smartphone
@@ -62,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lufash.ai.filmstudio.model.FilmStudioUiState
+import com.lufash.ai.filmstudio.model.NativeIntegrationPhase
 import com.lufash.ai.filmstudio.model.ScanStageStatus
 import com.lufash.ai.filmstudio.viewmodel.FilmStudioViewModel
 import com.lufash.ai.model.DeviceCompatibilityReport
@@ -81,15 +83,14 @@ enum class MainPlatformOption(val title: String, val subtitle: String, val icon:
     ),
     CONNECT_WEBSITE(
         title = "Connect Website",
-        subtitle = "Link your existing website account (no API key)",
+        subtitle = "Connect official API / website backend natively",
         icon = Icons.Filled.Language,
     ),
 }
 
 /**
  * Compact expandable Model Selector with animated arrow dropdown containing all three
- * platform options plus an inline Website Link + Username connection panel.
- * Manual API key entry has been removed in favor of secure website account sessions.
+ * platform options plus an inline Website Link + Username connection panel and native model chips.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -371,25 +372,128 @@ fun MainPlatformSelector(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
+                                val phaseTone = when (record.integrationPhase) {
+                                    NativeIntegrationPhase.NATIVE_INTEGRATION_COMPLETE,
+                                    NativeIntegrationPhase.MODELS_DISCOVERED,
+                                    NativeIntegrationPhase.AUTHENTICATION_COMPLETE -> BadgeTone.Success
+                                    NativeIntegrationPhase.API_INTEGRATION_REQUIRED,
+                                    NativeIntegrationPhase.PARTIALLY_INTEGRATED -> BadgeTone.Warning
+                                    NativeIntegrationPhase.CONNECTION_FAILED -> BadgeTone.Error
+                                    else -> BadgeTone.Info
+                                }
                                 StatusBadge(
-                                    text = if (record.isAccountVerified) "VERIFIED" else "SIGN-IN NEEDED",
-                                    tone = if (record.isAccountVerified) BadgeTone.Success else BadgeTone.Warning,
+                                    text = record.integrationPhase.label.uppercase(),
+                                    tone = phaseTone,
                                     showDot = true,
+                                )
+                            }
+                            if (filmState.models.isNotEmpty()) {
+                                Text(
+                                    text = "${filmState.models.size} Native Model(s) Synced",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = LufashColors.InkSecondary,
+                                )
+                                if (filmState.modelCategories.size > 2) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        filmState.modelCategories.forEach { category ->
+                                            GlassChipPill(
+                                                label = category,
+                                                active = filmState.selectedModelCategory == category,
+                                                onClick = { filmViewModel.selectModelCategory(category) },
+                                                modifier = Modifier.testTag("inline_model_cat_$category"),
+                                            )
+                                        }
+                                    }
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    filmState.filteredModels.forEach { model ->
+                                        val isModelSelected = model.id == filmState.selectedModel?.id
+                                        val mShape = RoundedCornerShape(12.dp)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .clip(mShape)
+                                                .background(
+                                                    if (isModelSelected) LufashColors.AccentContainer.copy(alpha = 0.72f)
+                                                    else LufashColors.GlassCool.copy(alpha = 0.58f),
+                                                )
+                                                .border(
+                                                    BorderStroke(
+                                                        width = if (isModelSelected) 1.5.dp else 1.dp,
+                                                        color = if (isModelSelected) LufashColors.AccentPink else LufashColors.SlateBorder,
+                                                    ),
+                                                    shape = mShape,
+                                                )
+                                                .clickable {
+                                                    bubble?.playSound(BubbleSoundKind.SELECT)
+                                                    filmViewModel.selectModel(model.id)
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                                .testTag("inline_model_${model.id}"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = model.name,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = LufashColors.InkPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = "${model.resolvedCategory} · ${model.availabilityStatus}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = LufashColors.InkMuted,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            if (isModelSelected) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.CheckCircle,
+                                                    contentDescription = "Selected model",
+                                                    tint = LufashColors.AccentPink,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = "No authorized native models loaded yet. Add an official API token or authorized backend proxy to import models into Lufash AI.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LufashColors.StatusWarning,
                                 )
                             }
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                if (onOpenConnectedWebsite != null) {
+                                if (filmState.models.isNotEmpty() && onOpenConnectedWebsite != null) {
                                     GlassGradientButton(
                                         onClick = onOpenConnectedWebsite,
                                         minHeight = 48.dp,
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                        modifier = Modifier.testTag("inline_open_website_button"),
+                                        modifier = Modifier.testTag("inline_open_studio_button"),
                                     ) {
-                                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Text("Open Website")
+                                        Icon(Icons.Filled.MovieCreation, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Text("Native Studio")
+                                    }
+                                } else {
+                                    GlassGradientButton(
+                                        onClick = { onOpenWebsiteConnectionScreen?.invoke() ?: onOpenManageConnection() },
+                                        minHeight = 48.dp,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.testTag("inline_connect_api_button"),
+                                    ) {
+                                        Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Text("Connect API")
                                     }
                                 }
                                 GlassGradientButton(
@@ -463,7 +567,7 @@ fun MainPlatformSelector(
                                     .testTag("inline_website_username_input"),
                             )
                             Text(
-                                text = "No API key required. Exact username case is preserved; sign in directly on the website when prompted.",
+                                text = "No browser or WebView is used. Add an optional official API token on the full Connection screen to load models natively.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = LufashColors.InkMuted,
                             )

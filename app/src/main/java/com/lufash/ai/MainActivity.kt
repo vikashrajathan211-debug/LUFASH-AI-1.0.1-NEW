@@ -320,7 +320,7 @@ private fun LufashRootApp() {
                             navController.navigate(FilmStudioRoute)
                         },
                         onOpenConnectedWebsite = {
-                            filmViewModel.openConnectedWebsite()
+                            filmViewModel.openNativeStudioOrConnection()
                             navController.navigate(FilmStudioRoute)
                         },
                     )

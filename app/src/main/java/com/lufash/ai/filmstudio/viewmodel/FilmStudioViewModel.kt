@@ -5,7 +5,6 @@ import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
-import android.webkit.CookieManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lufash.ai.filmstudio.data.ImageImportResult
@@ -85,7 +84,7 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
         net.resolveAppState(
             isWebsiteConnected = hasWebsite,
             isWebsiteReachable = isReachable,
-            isConnecting = ui.isScanning || ui.isBrowserLoading,
+            isConnecting = ui.isScanning,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -117,14 +116,17 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
         val draftPrompt = store.loadDraftPrompt()
 
         val firstModel = savedModels.firstOrNull()
+        val hasStoredToken = !store.loadApiKey().isNullOrBlank()
         _uiState.update { cur ->
             val base = cur.copy(
                 initialized = true,
-                subRoute = if (savedRecord != null) FilmStudioSubRoute.CONNECTION else FilmStudioSubRoute.CONNECTION,
+                subRoute = FilmStudioSubRoute.CONNECTION,
                 connection = savedConn,
                 websiteRecord = savedRecord,
                 websiteUrlInput = savedRecord?.websiteUrl ?: savedConn?.websiteUrl.orEmpty(),
                 websiteUsernameInput = savedRecord?.username.orEmpty(),
+                proxyUrlInput = savedConn?.proxyUrl.orEmpty(),
+                hasStoredApiToken = hasStoredToken,
                 models = savedModels,
                 referenceImages = draftRefs,
                 firstFrame = draftFirst,
@@ -134,7 +136,6 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                 liveJobs = savedLiveJobs,
                 projectLibrary = library,
                 downloadHistory = downloads,
-                activeBrowserUrl = savedRecord?.resolvedUrl.orEmpty(),
             )
             if (firstModel != null) base.applyModelSelection(firstModel) else base
         }
@@ -170,21 +171,28 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(websiteUsernameInput = value, scanError = null, scanErrorType = null) }
     }
 
+    fun updateProxyUrl(value: String) {
+        _uiState.update { it.copy(proxyUrlInput = value, scanError = null, scanErrorType = null) }
+    }
+
+    /**
+     * Kept strictly transient in memory until encrypted into Android Keystore (AES-256-GCM).
+     * Never logged or stored in plaintext SharedPreferences.
+     */
+    fun updateApiToken(value: String) {
+        _uiState.update { it.copy(apiTokenInput = value, scanError = null, scanErrorType = null) }
+    }
+
+    fun selectModelCategory(category: String) {
+        _uiState.update { it.copy(selectedModelCategory = category) }
+    }
+
     fun toggleConnectionSheet(show: Boolean) {
         _uiState.update { it.copy(showConnectionSheet = show) }
     }
 
     fun openSubRoute(route: FilmStudioSubRoute) {
         _uiState.update { it.copy(subRoute = route, showConnectionSheet = false) }
-    }
-
-    fun setBrowserLoading(loading: Boolean, currentUrl: String = "") {
-        _uiState.update {
-            it.copy(
-                isBrowserLoading = loading,
-                activeBrowserUrl = currentUrl.ifBlank { it.activeBrowserUrl },
-            )
-        }
     }
 
     fun connectAndScan() {
@@ -222,6 +230,9 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                         exactUsername = exactUsername,
                         store = store,
                         previousRecord = snap.websiteRecord,
+                        authorizedApiToken = snap.apiTokenInput,
+                        proxyUrl = snap.proxyUrlInput,
+                        previousModels = snap.models,
                         onStagesUpdated = { updatedStages ->
                             val activeLabel = updatedStages.firstOrNull { it.status == com.lufash.ai.filmstudio.model.ScanStageStatus.PROCESSING }?.title
                             _uiState.update { cur ->
@@ -249,8 +260,11 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                 ) {
                     is ScanOutcome.Success -> {
                         val finishedAt = System.currentTimeMillis()
-                        val firstModel = outcome.models.firstOrNull()
+                        val previousSelectionId = _uiState.value.selectedModelId
+                        val preservedModel = outcome.models.firstOrNull { it.id == previousSelectionId }
+                            ?: outcome.models.firstOrNull()
                         val pages = outcome.record.universalProfile?.pagesAnalyzedCount ?: _uiState.value.liveScan.pagesAnalyzedCount.coerceAtLeast(1)
+                        val hasTokenNow = !store.loadApiKey().isNullOrBlank()
                         _uiState.update { cur ->
                             val base = cur.copy(
                                 isScanning = false,
@@ -259,24 +273,32 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                                 websiteRecord = outcome.record,
                                 connection = outcome.connection,
                                 models = outcome.models,
-                                activeBrowserUrl = outcome.record.resolvedUrl,
+                                selectedModelId = preservedModel?.id,
+                                selectedModelCategory = "All",
+                                apiTokenInput = "", // Clear plaintext secret from UI state immediately
+                                hasStoredApiToken = hasTokenNow,
                                 showConnectionSheet = false,
                                 liveScan = cur.liveScan.copy(
                                     isScanning = false,
                                     completedAtMillis = finishedAt,
                                     pagesAnalyzedCount = pages,
-                                    currentStageLabel = "Scan completed",
+                                    currentStageLabel = outcome.record.integrationPhase.label,
                                     cancelRequested = false,
                                 ),
                             )
-                            if (firstModel != null) base.applyModelSelection(firstModel) else base
+                            if (preservedModel != null) base.applyModelSelection(preservedModel) else base
                         }
-                        val diffMsg = if (outcome.diff?.hasChanges == true) {
-                            " Changes detected — review compatibility report."
+                        val syncMsg = if (outcome.record.modelCatalogDiff?.hasChanges == true) {
+                            " Model catalog synced."
                         } else {
                             ""
                         }
-                        showToast("Scanned ${outcome.record.websiteName} ($pages page(s)).$diffMsg")
+                        val summaryToast = if (outcome.record.isAccountVerified) {
+                            "Connected ${outcome.record.websiteName}: ${outcome.models.size} native model(s) ready.$syncMsg"
+                        } else {
+                            "Analysis complete for ${outcome.record.websiteName} ($pages page(s)).$syncMsg"
+                        }
+                        showToast(summaryToast)
                     }
 
                     is ScanOutcome.Failure -> {
@@ -393,14 +415,28 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
         showToast("Session verified for ${updated.username} on ${updated.websiteName}.")
     }
 
-    fun openConnectedWebsite() {
-        val record = _uiState.value.websiteRecord ?: return
-        _uiState.update {
-            it.copy(
-                activeBrowserUrl = record.resolvedUrl,
-                showConnectionSheet = false,
-                subRoute = FilmStudioSubRoute.AUTHORIZED_BROWSER,
-            )
+    /**
+     * Strict No-Browser / No-WebView rule:
+     * Opens the native Lufash AI Model Studio if models are available;
+     * otherwise stays on the native Connection Setup screen with an honest explanation.
+     */
+    fun openNativeStudioOrConnection() {
+        val snap = _uiState.value
+        if (snap.models.isNotEmpty() && snap.connection != null) {
+            _uiState.update {
+                it.copy(
+                    showConnectionSheet = false,
+                    subRoute = FilmStudioSubRoute.WORKSPACE,
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    showConnectionSheet = false,
+                    subRoute = FilmStudioSubRoute.CONNECTION,
+                )
+            }
+            showToast("Connect an authorized API token or backend proxy to load models natively.")
         }
     }
 
@@ -418,25 +454,13 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
 
     fun openReconstructedFeature(entry: FeatureRegistryEntry) {
         val snap = _uiState.value
-        val hasNativeCreds = snap.connection != null && snap.selectedModel != null && !store.loadApiKey().isNullOrBlank()
-        if (entry.classification == FeatureClassification.FULLY_INTEGRATABLE && hasNativeCreds) {
+        val hasNativeModels = snap.models.isNotEmpty() && !store.loadApiKey().isNullOrBlank()
+        if (entry.classification == FeatureClassification.FULLY_INTEGRATABLE && hasNativeModels) {
             _uiState.update { it.copy(subRoute = FilmStudioSubRoute.WORKSPACE, showConnectionSheet = false) }
-            showToast("Opened ${entry.name} in Lufash Studio.")
+            showToast("Opened ${entry.name} in Lufash AI Native Studio.")
             return
         }
-        val targetUrl = entry.sourcePageUrl.ifBlank { snap.websiteRecord?.resolvedUrl.orEmpty() }
-        if (targetUrl.isNotBlank() && UrlSecurityValidator.validateHttpsUrl(targetUrl) is UrlValidationResult.Valid) {
-            _uiState.update {
-                it.copy(
-                    activeBrowserUrl = targetUrl,
-                    showConnectionSheet = false,
-                    subRoute = FilmStudioSubRoute.AUTHORIZED_BROWSER,
-                )
-            }
-            showToast("Opening ${entry.name} in your authorized session.")
-        } else {
-            showToast("Reconnect your website to access ${entry.name}.")
-        }
+        showToast("${entry.name} requires an authorized native API — Lufash AI does not open a browser or WebView.")
     }
 
     fun disconnect() {
@@ -444,12 +468,6 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
         jobPollers.clear()
         scanJob?.cancel()
         val currentHost = _uiState.value.websiteRecord?.resolvedUrl
-        // Clear WebView cookies cleanly on disconnect
-        runCatching {
-            val cm = CookieManager.getInstance()
-            cm.removeAllCookies(null)
-            cm.flush()
-        }
         store.clearConnectionAndSecret()
         _uiState.update {
             it.copy(
@@ -457,6 +475,10 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                 websiteRecord = null,
                 models = emptyList(),
                 selectedModelId = null,
+                selectedModelCategory = "All",
+                apiTokenInput = "",
+                hasStoredApiToken = false,
+                proxyUrlInput = "",
                 scanError = null,
                 scanErrorType = null,
                 scanStages = defaultScanStages(),
@@ -464,11 +486,10 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                 showConnectionSheet = false,
                 subRoute = FilmStudioSubRoute.CONNECTION,
                 activeJob = null,
-                activeBrowserUrl = "",
             )
         }
         val label = currentHost?.let { runCatching { Uri.parse(it).host }.getOrNull() } ?: "website"
-        showToast("Disconnected from $label and cleared session cookies.")
+        showToast("Disconnected from $label and cleared encrypted credentials.")
     }
 
     fun selectModel(modelId: String) {
@@ -700,11 +721,11 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
         val model = snap.selectedModel
         val apiKey = store.loadApiKey()
 
-        // If no backend-managed API credential is present, open the authorized website session directly
-        // rather than faking generation or asking the user for a manual API key.
+        // Strict No-Browser / No-WebView rule: never silently open a website browser.
         if (conn == null || model == null || apiKey.isNullOrBlank()) {
-            openConnectedWebsite()
-            showToast("Opening ${record.websiteName} in your authorized session to generate.")
+            val msg = "Authorized API credentials and discovered models are required for native generation. Lufash AI does not fall back to an embedded browser or WebView."
+            _uiState.update { it.copy(generationError = msg) }
+            showToast("Connect an authorized API token to generate natively.")
             return
         }
 

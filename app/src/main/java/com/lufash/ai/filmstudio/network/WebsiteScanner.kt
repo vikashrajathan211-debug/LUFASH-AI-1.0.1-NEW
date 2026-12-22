@@ -3,12 +3,15 @@ package com.lufash.ai.filmstudio.network
 import android.content.Context
 import com.lufash.ai.filmstudio.model.ConnectionHealth
 import com.lufash.ai.filmstudio.model.FilmStudioModel
+import com.lufash.ai.filmstudio.model.NativeIntegrationPhase
 import com.lufash.ai.filmstudio.model.ProviderConnection
 import com.lufash.ai.filmstudio.model.ProviderType
 import com.lufash.ai.filmstudio.model.ScanStageState
 import com.lufash.ai.filmstudio.model.ScanStageStatus
+import com.lufash.ai.filmstudio.model.WebsiteAuthVerificationState
 import com.lufash.ai.filmstudio.model.WebsiteCompatibilityReport
 import com.lufash.ai.filmstudio.model.WebsiteConnectionRecord
+import com.lufash.ai.filmstudio.model.WebsiteIntegrationMethod
 import com.lufash.ai.filmstudio.model.WebsiteModelCapability
 import com.lufash.ai.filmstudio.model.WebsiteScanDiff
 import com.lufash.ai.filmstudio.model.WebsiteScanErrorType
@@ -61,6 +64,9 @@ object WebsiteScanner {
         exactUsername: String,
         store: SecureCredentialStore,
         previousRecord: WebsiteConnectionRecord? = null,
+        authorizedApiToken: String = "",
+        proxyUrl: String = "",
+        previousModels: List<FilmStudioModel> = emptyList(),
         onStagesUpdated: (List<ScanStageState>) -> Unit,
         onPageAnalyzed: (Int, String) -> Unit = { _, _ -> },
     ): ScanOutcome {
@@ -223,55 +229,63 @@ object WebsiteScanner {
             "${initialReport.websiteName} · ${analyzedPages.size} page(s) · ${universalProfile.featureRegistry.size} feature(s)",
         )
 
-        // Stage 8: Compare against previous scan if rescanning
-        mark(8, ScanStageStatus.PROCESSING, "Checking compatibility & changes")
+        // Stage 8: Authenticate via official API token / proxy (if provided), discover exact account models, & sync diff
+        mark(8, ScanStageStatus.PROCESSING, "Running native API discovery & catalog sync")
         val isSameSite = previousRecord != null &&
             UrlSecurityValidator.isSameSiteOrSubdomain(previousRecord.host, initialReport.host)
         val previousReport = if (isSameSite) previousRecord?.latestReport else null
         val diff = WebsiteHtmlAnalyzer.computeScanDiff(previousReport, initialReport)
-        val preservedAuthState = if (isSameSite && previousRecord?.isAccountVerified == true && !initialReport.botProtectionDetected) {
-            previousRecord.authState
+
+        val trimmedProxy = proxyUrl.trim()
+        val effectiveProxy = if (trimmedProxy.isNotBlank()) {
+            val check = UrlSecurityValidator.validateHttpsUrl(trimmedProxy)
+            if (check is UrlValidationResult.Valid) check.normalizedBaseUrl else ""
         } else {
-            initialReport.authVerificationState
+            ""
         }
-        val finalReport = initialReport.copy(authVerificationState = preservedAuthState)
 
-        val record = WebsiteConnectionRecord(
-            websiteUrl = validUrl.fullUrl,
-            resolvedUrl = finalReport.resolvedUrl,
-            host = finalReport.host,
-            websiteName = finalReport.websiteName,
-            username = exactUsername, // Strictly case-preserved
-            integrationMethod = finalReport.integrationMethod,
-            authState = preservedAuthState,
-            lastScanMillis = finalReport.scanTimestampMillis,
-            latestReport = finalReport,
-            previousReport = previousReport,
-            lastDiff = diff,
-            importedFeatureIds = if (isSameSite) previousRecord?.importedFeatureIds.orEmpty() else emptyList(),
-            sessionVerifiedAtMillis = if (isSameSite) previousRecord?.sessionVerifiedAtMillis ?: 0L else 0L,
-            universalProfile = universalProfile,
-        )
+        val freshToken = authorizedApiToken.trim()
+        val activeToken = when {
+            freshToken.isNotBlank() -> freshToken
+            isSameSite -> store.loadApiKey().orEmpty()
+            else -> ""
+        }
 
-        val legacyConnection = ProviderConnection(
-            websiteUrl = record.resolvedUrl,
-            proxyUrl = "",
-            providerName = record.websiteName,
-            providerType = ProviderType.OPENAI_COMPAT,
-            apiBaseUrl = baseOrigin,
-            health = if (record.isAccountVerified) ConnectionHealth.CONNECTED else ConnectionHealth.ISSUE,
-            authStatus = record.authState.label,
-            lastSuccessfulScanMillis = record.lastScanMillis,
-            modelCount = finalReport.models.size,
-            lastErrorMessage = if (record.isAccountVerified) "" else finalReport.scanSummary,
-            apiKeyHint = "",
-        )
-        val legacyModels = finalReport.models.map { cap ->
+        var apiAuthError = ""
+        var discoveredNativeModels = emptyList<FilmStudioModel>()
+        var apiProviderType = ProviderAdapterFactory.resolveProviderType(validUrl.fullUrl, effectiveProxy)
+        var apiBaseUrl = effectiveProxy.ifBlank { baseOrigin }
+        var resolvedProviderName = initialReport.websiteName
+        var apiAuthenticated = false
+
+        if (activeToken.isNotBlank()) {
+            onPageAnalyzed(analyzedPages.size, "Authenticating with authorized API…")
+            val adapter = ProviderAdapterFactory.getAdapter(apiProviderType)
+            val discovery = adapter.discover(validUrl.fullUrl, apiBaseUrl, activeToken)
+            if (discovery.models.isNotEmpty()) {
+                apiAuthenticated = true
+                apiBaseUrl = discovery.apiBaseUrl.ifBlank { apiBaseUrl }
+                resolvedProviderName = discovery.providerName.ifBlank { initialReport.websiteName }
+                discoveredNativeModels = discovery.models
+                if (freshToken.isNotBlank()) {
+                    store.saveApiKey(freshToken) // Android Keystore AES-256-GCM only
+                }
+            } else {
+                apiAuthError = discovery.errorMessage.ifBlank {
+                    "Connected service did not return any authorized video models."
+                }
+                if (freshToken.isNotBlank()) {
+                    store.saveApiKey(freshToken)
+                }
+            }
+        }
+
+        val specFallbackModels = initialReport.models.map { cap ->
             FilmStudioModel(
                 id = cap.id,
                 name = cap.name,
-                version = "Spec",
-                providerName = record.websiteName,
+                version = "Public Spec",
+                providerName = initialReport.websiteName,
                 providerType = ProviderType.OPENAI_COMPAT,
                 supportsTextToVideo = cap.supportsTextToVideo ?: true,
                 supportsImageToVideo = cap.supportsImageToVideo ?: false,
@@ -281,28 +295,119 @@ object WebsiteScanner {
                 supportedDurationsSeconds = cap.supportedDurationsSeconds,
                 supportedResolutions = cap.supportedResolutions,
                 supportedAspectRatios = cap.supportedAspectRatios,
-                accountAccessStatus = record.authState.label,
+                supportedImageFormats = cap.supportedImageFormats,
+                maxFileSizeMb = cap.maxFileSizeMb,
+                description = cap.notes,
+                accountAccessStatus = if (apiAuthenticated) "Authorized API" else "Public Spec (Auth Required)",
             )
         }
 
+        val finalModels = if (discoveredNativeModels.isNotEmpty()) discoveredNativeModels else specFallbackModels
+        val modelCatalogDiff = WebsiteHtmlAnalyzer.computeModelCatalogDiff(
+            previousModels = if (isSameSite) previousModels else emptyList(),
+            currentModels = finalModels,
+            comparedAgainstMillis = if (isSameSite) previousRecord?.lastScanMillis ?: 0L else 0L,
+        )
+
+        val integrationMethod = when {
+            effectiveProxy.isNotBlank() && apiAuthenticated -> WebsiteIntegrationMethod.AUTHORIZED_BACKEND_PROXY
+            apiAuthenticated || finalModels.isNotEmpty() -> WebsiteIntegrationMethod.NATIVE_OFFICIAL_API
+            else -> WebsiteIntegrationMethod.NO_AUTHORIZED_API
+        }
+
+        val integrationPhase = when {
+            apiAuthenticated && discoveredNativeModels.isNotEmpty() -> NativeIntegrationPhase.NATIVE_INTEGRATION_COMPLETE
+            apiAuthError.isNotBlank() -> NativeIntegrationPhase.CONNECTION_FAILED
+            specFallbackModels.isNotEmpty() -> NativeIntegrationPhase.MODELS_DISCOVERED
+            initialReport.botProtectionDetected -> NativeIntegrationPhase.API_INTEGRATION_REQUIRED
+            else -> NativeIntegrationPhase.API_INTEGRATION_REQUIRED
+        }
+
+        val finalAuthState = when {
+            apiAuthenticated -> WebsiteAuthVerificationState.SESSION_AUTHORIZED
+            apiAuthError.isNotBlank() -> WebsiteAuthVerificationState.AUTH_EXPIRED
+            else -> initialReport.authVerificationState
+        }
+
+        val enrichedErrors = buildList {
+            addAll(universalProfile.integrationErrors)
+            if (apiAuthError.isNotBlank()) add(apiAuthError)
+        }
+        val finalProfile = universalProfile.copy(integrationErrors = enrichedErrors)
+        val finalReport = initialReport.copy(
+            authVerificationState = finalAuthState,
+            integrationMethod = integrationMethod,
+            unsupportedReasons = if (apiAuthError.isNotBlank()) {
+                (initialReport.unsupportedReasons + apiAuthError).distinct()
+            } else {
+                initialReport.unsupportedReasons
+            },
+            scanSummary = when {
+                apiAuthenticated -> "Native API connected. Discovered ${finalModels.size} authorized model(s) from $resolvedProviderName."
+                apiAuthError.isNotBlank() -> "Deep analysis complete, but API authorization failed: $apiAuthError"
+                specFallbackModels.isNotEmpty() -> "Discovered ${specFallbackModels.size} model(s) from public spec. Add an authorized API token to run generations natively."
+                else -> initialReport.scanSummary
+            },
+        )
+
+        val record = WebsiteConnectionRecord(
+            websiteUrl = validUrl.fullUrl,
+            resolvedUrl = finalReport.resolvedUrl,
+            host = finalReport.host,
+            websiteName = resolvedProviderName,
+            username = exactUsername, // Strictly case-preserved
+            integrationMethod = integrationMethod,
+            authState = finalAuthState,
+            lastScanMillis = finalReport.scanTimestampMillis,
+            latestReport = finalReport,
+            previousReport = previousReport,
+            lastDiff = diff,
+            importedFeatureIds = if (isSameSite) previousRecord?.importedFeatureIds.orEmpty() else emptyList(),
+            sessionVerifiedAtMillis = if (apiAuthenticated) finalReport.scanTimestampMillis else 0L,
+            universalProfile = finalProfile,
+            integrationPhase = integrationPhase,
+            modelCatalogDiff = modelCatalogDiff,
+            discoveredModelCount = finalModels.size,
+        )
+
+        val maskedHint = if (activeToken.isNotBlank()) store.maskApiKey(activeToken) else ""
+        val legacyConnection = ProviderConnection(
+            websiteUrl = record.resolvedUrl,
+            proxyUrl = effectiveProxy,
+            providerName = resolvedProviderName,
+            providerType = apiProviderType,
+            apiBaseUrl = apiBaseUrl,
+            health = when {
+                apiAuthenticated -> ConnectionHealth.CONNECTED
+                apiAuthError.isNotBlank() -> ConnectionHealth.ISSUE
+                else -> ConnectionHealth.ISSUE
+            },
+            authStatus = integrationPhase.label,
+            lastSuccessfulScanMillis = record.lastScanMillis,
+            modelCount = finalModels.size,
+            lastErrorMessage = if (apiAuthenticated) "" else apiAuthError.ifBlank { finalReport.scanSummary },
+            apiKeyHint = maskedHint,
+        )
+
         store.saveWebsiteConnectionRecord(record)
         store.saveConnection(legacyConnection)
-        store.saveDiscoveredModels(legacyModels)
+        store.saveDiscoveredModels(finalModels)
 
         mark(
             8,
             ScanStageStatus.COMPLETED,
             when {
-                diff?.hasChanges == true -> "Rescan diff detected — review changes"
-                finalReport.botProtectionDetected -> "Security gate detected — open authorized browser"
-                else -> "Compatibility report saved"
+                apiAuthenticated -> "Native integration ready · ${finalModels.size} model(s) imported"
+                modelCatalogDiff?.hasChanges == true -> "Model catalog updated — review sync diff"
+                apiAuthError.isNotBlank() -> "Analysis complete · API auth needs attention"
+                else -> "Analysis complete · Authorized API token needed for native execution"
             },
         )
 
         return ScanOutcome.Success(
             record = record,
             connection = legacyConnection,
-            models = legacyModels,
+            models = finalModels,
             diff = diff,
         )
     }
@@ -330,6 +435,7 @@ object WebsiteScanner {
     private suspend fun probePublicOpenApi(baseOrigin: String): Pair<String, List<WebsiteModelCapability>> {
         val candidates = listOf(
             "$baseOrigin/openapi.json",
+            "$baseOrigin/swagger.json",
             "$baseOrigin/.well-known/ai-plugin.json",
         )
         for (candidate in candidates) {

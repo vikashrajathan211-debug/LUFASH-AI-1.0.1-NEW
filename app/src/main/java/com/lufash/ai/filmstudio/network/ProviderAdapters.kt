@@ -739,6 +739,12 @@ private fun parseModelsFromJson(array: JsonArray?, providerName: String, type: P
             supportsSeed = (obj["supportsSeed"] ?: caps?.get("seed"))?.jsonPrimitive?.booleanOrNull ?: false,
             accountAccessStatus = obj["accessStatus"]?.jsonPrimitive?.contentOrNull ?: "Authorized",
             endpointPath = obj["endpointPath"]?.jsonPrimitive?.contentOrNull ?: "/v1/videos",
+            description = (obj["description"] ?: caps?.get("description"))?.jsonPrimitive?.contentOrNull.orEmpty(),
+            category = (obj["category"] ?: caps?.get("category"))?.jsonPrimitive?.contentOrNull.orEmpty(),
+            supportedImageFormats = parseStringList(obj["supportedImageFormats"] ?: caps?.get("imageFormats")),
+            maxFileSizeMb = (obj["maxFileSizeMb"] ?: caps?.get("maxFileSizeMb"))?.jsonPrimitive?.intOrNull,
+            availabilityStatus = obj["availabilityStatus"]?.jsonPrimitive?.contentOrNull ?: "Available",
+            authRequired = true,
         )
     }
 }

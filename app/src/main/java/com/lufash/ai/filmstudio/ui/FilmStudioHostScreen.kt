@@ -44,7 +44,6 @@ fun FilmStudioHostScreen(
     // Handle system back cleanly across Film Studio sub-routes.
     BackHandler {
         when (state.subRoute) {
-            FilmStudioSubRoute.AUTHORIZED_BROWSER -> filmViewModel.openSubRoute(FilmStudioSubRoute.CONNECTION)
             FilmStudioSubRoute.RESULT -> filmViewModel.openSubRoute(FilmStudioSubRoute.WORKSPACE)
             FilmStudioSubRoute.LIBRARY -> filmViewModel.openSubRoute(FilmStudioSubRoute.WORKSPACE)
             FilmStudioSubRoute.CONNECTION -> onExitToMain()
@@ -59,14 +58,6 @@ fun FilmStudioHostScreen(
                     state = state,
                     viewModel = filmViewModel,
                     onBack = onExitToMain,
-                )
-            }
-
-            FilmStudioSubRoute.AUTHORIZED_BROWSER -> {
-                AuthorizedWebsiteWorkspaceScreen(
-                    state = state,
-                    viewModel = filmViewModel,
-                    onBack = { filmViewModel.openSubRoute(FilmStudioSubRoute.CONNECTION) },
                 )
             }
 

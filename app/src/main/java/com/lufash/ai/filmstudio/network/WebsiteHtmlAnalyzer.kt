@@ -172,7 +172,7 @@ object WebsiteHtmlAnalyzer {
                             category = category,
                             status = FeatureSupportStatus.REQUIRES_LOGIN_SESSION,
                             detail = verifiedDetail,
-                            integrationMethod = WebsiteIntegrationMethod.AUTHORIZED_WEB_SESSION,
+                            integrationMethod = WebsiteIntegrationMethod.NO_AUTHORIZED_API,
                         )
                     )
                 }
@@ -184,7 +184,7 @@ object WebsiteHtmlAnalyzer {
                             category = category,
                             status = FeatureSupportStatus.NOT_DETECTED,
                             detail = missingReason,
-                            integrationMethod = WebsiteIntegrationMethod.AUTHORIZED_WEB_SESSION,
+                            integrationMethod = WebsiteIntegrationMethod.NO_AUTHORIZED_API,
                         )
                     )
                 }
@@ -257,22 +257,18 @@ object WebsiteHtmlAnalyzer {
         )
 
         if (botProtected) {
-            unsupported.add("Automated public scanning is blocked by site bot protection or CAPTCHA. Use Authorized Website Session or open in your device browser.")
+            unsupported.add("Automated public scanning is blocked by site bot protection or CAPTCHA. Connect with an official API token or authorized backend proxy.")
         }
         if (robotsBlocksScan) {
-            unsupported.add("Website robots.txt restricts automated crawling of this path. Open your account directly via Authorized Website Session.")
-        }
-        if (!webViewAllowed) {
-            unsupported.add("Website security headers restrict embedded viewing. Use 'Open in System Browser' to sign in safely.")
+            unsupported.add("Website robots.txt restricts automated crawling of this path. Connect through an official API token or authorized backend proxy.")
         }
         if (openApiSpecUrl.isBlank()) {
-            unsupported.add("No public OpenAPI video specification was exposed; account features will run through an authorized website session rather than scraping private APIs.")
+            unsupported.add("No public OpenAPI specification was exposed. Native model execution requires an official API token or authorized backend proxy — Lufash AI will not open an embedded browser.")
         }
 
         val integrationMethod = when {
             openApiModels.isNotEmpty() -> WebsiteIntegrationMethod.NATIVE_OFFICIAL_API
-            !webViewAllowed -> WebsiteIntegrationMethod.EXTERNAL_BROWSER_ONLY
-            else -> WebsiteIntegrationMethod.AUTHORIZED_WEB_SESSION
+            else -> WebsiteIntegrationMethod.NO_AUTHORIZED_API
         }
 
         val authState = when {
@@ -283,11 +279,11 @@ object WebsiteHtmlAnalyzer {
         }
 
         val summary = when {
-            botProtected -> "Website responded with bot protection/CAPTCHA (HTTP $statusCode). Public details could not be scanned automatically — open the secure sign-in session to continue."
-            loginRequired -> "Website reached (HTTP $statusCode). Account sign-in is required to verify your features and models."
-            openApiModels.isNotEmpty() -> "Public OpenAPI specification found with ${openApiModels.size} advertised model(s). Sign in to verify account access."
-            publicAllowed -> "Public scan complete (HTTP $statusCode). Sign in to your existing account to verify available models, upload limits, and generation features."
-            else -> "Website responded with HTTP $statusCode. Sign in directly if you have an existing authorized account."
+            botProtected -> "Website responded with bot protection/CAPTCHA (HTTP $statusCode). Provide an official API token or authorized backend proxy for native integration."
+            loginRequired -> "Website reached (HTTP $statusCode). Authorized API credentials are required to discover account models natively."
+            openApiModels.isNotEmpty() -> "Public OpenAPI specification found with ${openApiModels.size} advertised model(s). Provide an authorized API token to run them natively in Lufash AI."
+            publicAllowed -> "Public analysis complete (HTTP $statusCode). No authorized API token connected yet — add an official API token or backend proxy to import models natively."
+            else -> "Website responded with HTTP $statusCode. Official API authorization is required for native integration."
         }
 
         return WebsiteCompatibilityReport(
@@ -373,6 +369,43 @@ object WebsiteHtmlAnalyzer {
             addedModels = (currModelNames - prevModelNames).toList(),
             removedModels = (prevModelNames - currModelNames).toList(),
             referenceLimitChanged = refChange,
+        )
+    }
+
+    /**
+     * Compares previously discovered native models against the newly discovered catalogue
+     * so Lufash AI can add new models, remove unavailable ones from active selection,
+     * and report capability updates while preserving project history.
+     */
+    fun computeModelCatalogDiff(
+        previousModels: List<com.lufash.ai.filmstudio.model.FilmStudioModel>,
+        currentModels: List<com.lufash.ai.filmstudio.model.FilmStudioModel>,
+        comparedAgainstMillis: Long,
+    ): com.lufash.ai.filmstudio.model.ModelCatalogDiff? {
+        if (previousModels.isEmpty() && currentModels.isEmpty()) return null
+        val prevById = previousModels.associateBy { it.id }
+        val currById = currentModels.associateBy { it.id }
+
+        val added = currById.values.filter { it.id !in prevById }.map { it.name }
+        val removed = prevById.values.filter { it.id !in currById }.map { it.name }
+        val changed = currById.values.mapNotNull { now ->
+            val old = prevById[now.id] ?: return@mapNotNull null
+            val differs = old.maxReferenceImages != now.maxReferenceImages ||
+                old.supportsFirstFrame != now.supportsFirstFrame ||
+                old.supportsLastFrame != now.supportsLastFrame ||
+                old.supportedDurationsSeconds != now.supportedDurationsSeconds ||
+                old.supportedResolutions != now.supportedResolutions ||
+                old.supportedAspectRatios != now.supportedAspectRatios ||
+                old.supportsImageToVideo != now.supportsImageToVideo ||
+                old.supportsTextToVideo != now.supportsTextToVideo
+            if (differs) now.name else null
+        }
+
+        return com.lufash.ai.filmstudio.model.ModelCatalogDiff(
+            comparedAgainstMillis = comparedAgainstMillis,
+            addedModels = added,
+            removedModels = removed,
+            changedModels = changed,
         )
     }
 

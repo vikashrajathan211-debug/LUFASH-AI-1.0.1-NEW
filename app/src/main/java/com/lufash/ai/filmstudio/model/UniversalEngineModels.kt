@@ -7,11 +7,11 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 enum class FeatureClassification(val label: String) {
-    FULLY_INTEGRATABLE("Fully Integratable"),
-    BROWSER_WORKSPACE_ONLY("Browser Workspace Only"),
+    FULLY_INTEGRATABLE("Natively Integrated"),
+    BROWSER_WORKSPACE_ONLY("No Authorized Native API"),
     PARTIALLY_SUPPORTED("Partially Supported"),
     UNSUPPORTED("Unsupported"),
-    AUTHENTICATION_REQUIRED("Authentication Required"),
+    AUTHENTICATION_REQUIRED("Authorization Required"),
 }
 
 @Serializable
@@ -24,7 +24,7 @@ enum class FeatureUiType(val label: String) {
     SETTINGS_PANEL("Generation Settings"),
     PROJECT_LIBRARY("Projects & Downloads"),
     DOCS_VIEWER("Documentation"),
-    BROWSER_WORKSPACE("Authorized Browser Workspace"),
+    BROWSER_WORKSPACE("Web-Only (No Native API)"),
 }
 
 @Serializable
@@ -38,7 +38,7 @@ data class FeatureRegistryEntry(
     val outputType: String = "Web / Media",
     val dependencies: List<String> = emptyList(),
     val authRequired: Boolean = true,
-    val executionMethod: WebsiteIntegrationMethod = WebsiteIntegrationMethod.AUTHORIZED_WEB_SESSION,
+    val executionMethod: WebsiteIntegrationMethod = WebsiteIntegrationMethod.NO_AUTHORIZED_API,
     val classification: FeatureClassification = FeatureClassification.AUTHENTICATION_REQUIRED,
     val integrationStatus: String = "Pending Verification",
     val sourcePageUrl: String = "",

@@ -90,7 +90,7 @@ fun ReconstructedFeaturePanel(
                 CountChip("Detected", profile.featureRegistry.size, BadgeTone.Neutral)
                 CountChip("Fully Integrated", profile.fullyIntegratedCount, BadgeTone.Success)
                 CountChip("Partial", profile.partiallySupportedCount, BadgeTone.Info)
-                CountChip("Browser Only", profile.browserOnlyCount, BadgeTone.Info)
+                CountChip("API Required", profile.browserOnlyCount, BadgeTone.Info)
                 CountChip("Auth Req.", profile.authRequiredCount, BadgeTone.Warning)
                 CountChip("Unsupported", profile.unsupportedCount, BadgeTone.Error)
                 if (profile.integrationErrors.isNotEmpty()) {
@@ -152,13 +152,9 @@ private fun FeatureEntryCard(
     entry: FeatureRegistryEntry,
     onOpenFeature: (FeatureRegistryEntry) -> Unit,
 ) {
-    val canOpen = entry.classification != FeatureClassification.UNSUPPORTED
-    val actionLabel = when {
-        entry.uiType == FeatureUiType.DOCS_VIEWER -> "View Docs"
-        entry.classification == FeatureClassification.FULLY_INTEGRATABLE -> "Open in Studio"
-        entry.classification == FeatureClassification.AUTHENTICATION_REQUIRED -> "Sign In to Verify"
-        else -> "Open Live Workspace"
-    }
+    val canOpenNatively = entry.classification == FeatureClassification.FULLY_INTEGRATABLE &&
+        entry.uiType != FeatureUiType.DOCS_VIEWER
+    val actionLabel = "Open in Native Studio"
 
     Column(
         modifier = Modifier
@@ -179,8 +175,8 @@ private fun FeatureEntryCard(
                 contentDescription = null,
                 tint = when (entry.classification) {
                     FeatureClassification.FULLY_INTEGRATABLE -> LufashColors.StatusSuccess
-                    FeatureClassification.PARTIALLY_SUPPORTED,
-                    FeatureClassification.BROWSER_WORKSPACE_ONLY -> LufashColors.AccentCyan
+                    FeatureClassification.PARTIALLY_SUPPORTED -> LufashColors.AccentCyan
+                    FeatureClassification.BROWSER_WORKSPACE_ONLY,
                     FeatureClassification.AUTHENTICATION_REQUIRED -> LufashColors.StatusWarning
                     FeatureClassification.UNSUPPORTED -> LufashColors.StatusError
                 },
@@ -241,7 +237,7 @@ private fun FeatureEntryCard(
             }
         }
 
-        if (canOpen) {
+        if (canOpenNatively) {
             Spacer(modifier = Modifier.height(2.dp))
             GlassGradientButton(
                 onClick = { onOpenFeature(entry) },

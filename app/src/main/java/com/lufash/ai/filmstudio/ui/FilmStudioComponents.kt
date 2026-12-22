@@ -348,10 +348,10 @@ fun ConnectionManagementModal(
                         variant = GlassButtonVariant.Subtle,
                         modifier = Modifier
                             .weight(1f)
-                            .testTag("conn_open_website_button"),
+                            .testTag("conn_open_studio_button"),
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text("Open Site", maxLines = 1)
+                        Icon(Icons.Filled.MovieCreation, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text("Model Studio", maxLines = 1)
                     }
                 }
             }
@@ -454,13 +454,25 @@ fun FilmStudioModelCard(
             }
         }
 
+        if (model.description.isNotBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = model.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = LufashColors.InkSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
         Spacer(modifier = Modifier.height(8.dp))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (model.supportsTextToVideo) StatusBadge(text = "T2V", tone = BadgeTone.Info)
-            if (model.supportsImageToVideo) StatusBadge(text = "I2V", tone = BadgeTone.Info)
+            StatusBadge(text = model.resolvedCategory.uppercase(), tone = BadgeTone.Info)
+            if (model.supportsTextToVideo) StatusBadge(text = "T2V", tone = BadgeTone.Neutral)
+            if (model.supportsImageToVideo) StatusBadge(text = "I2V", tone = BadgeTone.Neutral)
             if (model.supportsFirstFrame) StatusBadge(text = "FIRST FRAME", tone = BadgeTone.Neutral)
             if (model.supportsLastFrame) StatusBadge(text = "LAST FRAME", tone = BadgeTone.Neutral)
             if (model.maxReferenceImages > 0) StatusBadge(text = "MAX ${model.maxReferenceImages} REF", tone = BadgeTone.Neutral)
@@ -473,7 +485,7 @@ fun FilmStudioModelCard(
         val fpsLabel = if (model.supportedFps.isEmpty()) "Default" else model.supportedFps.joinToString("/") { "${it}fps" }
 
         Text(
-            text = "Duration: $durLabel · Quality: $resLabel",
+            text = "ID: ${model.id} · Duration: $durLabel · Quality: $resLabel",
             style = MaterialTheme.typography.bodySmall,
             color = LufashColors.InkSecondary,
         )
@@ -482,9 +494,16 @@ fun FilmStudioModelCard(
             style = MaterialTheme.typography.bodySmall,
             color = LufashColors.InkSecondary,
         )
+        if (model.supportedImageFormats.isNotEmpty()) {
+            Text(
+                text = "Formats: ${model.supportedImageFormats.joinToString(", ")}${model.maxFileSizeMb?.let { " · Max ${it}MB" }.orEmpty()}",
+                style = MaterialTheme.typography.bodySmall,
+                color = LufashColors.InkSecondary,
+            )
+        }
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "Access: ${model.accountAccessStatus}",
+            text = "Status: ${model.availabilityStatus} · ${model.accountAccessStatus}",
             style = MaterialTheme.typography.labelSmall,
             color = LufashColors.StatusSuccess,
         )

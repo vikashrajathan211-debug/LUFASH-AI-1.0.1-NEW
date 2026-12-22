@@ -99,7 +99,7 @@ object UniversalFeatureRegistryEngine {
                 FeatureUiType.PROMPT_VIDEO_STUDIO, FeatureUiType.KEYFRAME_PANEL -> "Video (MP4)"
                 FeatureUiType.IMAGE_GENERATOR -> "Image"
                 FeatureUiType.PROJECT_LIBRARY -> "Saved Projects & Downloads"
-                else -> "Interactive Web View"
+                else -> "API Reference / Metadata"
             }
 
             rawEntries.add(
@@ -128,10 +128,10 @@ object UniversalFeatureRegistryEngine {
                     },
                     classification = classification,
                     integrationStatus = when (classification) {
-                        FeatureClassification.FULLY_INTEGRATABLE -> "Ready (Official Integration)"
-                        FeatureClassification.PARTIALLY_SUPPORTED -> "UI Ready · Executes in Authorized Session"
-                        FeatureClassification.BROWSER_WORKSPACE_ONLY -> "Browser Workspace Only"
-                        FeatureClassification.AUTHENTICATION_REQUIRED -> "Requires Sign-In to Verify"
+                        FeatureClassification.FULLY_INTEGRATABLE -> "Ready (Native API)"
+                        FeatureClassification.PARTIALLY_SUPPORTED -> "UI Ready · Needs Official API"
+                        FeatureClassification.BROWSER_WORKSPACE_ONLY -> "No Authorized Native API"
+                        FeatureClassification.AUTHENTICATION_REQUIRED -> "API Authorization Required"
                         FeatureClassification.UNSUPPORTED -> "Not Exposed Publicly"
                     },
                     sourcePageUrl = report.resolvedUrl,
@@ -140,48 +140,38 @@ object UniversalFeatureRegistryEngine {
             )
         }
 
-        // Always register the Authorized Browser Workspace entry when HTTPS site is reachable
-        rawEntries.add(
-            FeatureRegistryEntry(
-                id = "authorized_browser_workspace",
-                name = "${report.websiteName} Live Workspace",
-                description = if (report.embedsInWebViewAllowed) {
-                    "Secure in-app HTTPS workspace using your existing authorized account session with native Android Photo Picker uploads."
-                } else {
-                    "External system browser required because the website blocks embedded views."
-                },
-                uiType = FeatureUiType.BROWSER_WORKSPACE,
-                requiredInputs = listOf("Existing Account Sign-In"),
-                outputType = "Full Website Functionality",
-                authRequired = true,
-                executionMethod = if (report.embedsInWebViewAllowed) {
-                    WebsiteIntegrationMethod.AUTHORIZED_WEB_SESSION
-                } else {
-                    WebsiteIntegrationMethod.EXTERNAL_BROWSER_ONLY
-                },
-                classification = if (report.embedsInWebViewAllowed) {
-                    FeatureClassification.BROWSER_WORKSPACE_ONLY
-                } else {
-                    FeatureClassification.PARTIALLY_SUPPORTED
-                },
-                integrationStatus = if (report.embedsInWebViewAllowed) "Ready" else "Open in External Browser",
-                sourcePageUrl = report.resolvedUrl,
+        // Register honest API limitation notice when no native API spec is exposed (never fake a browser screen)
+        if (!hasOpenApiModels) {
+            rawEntries.add(
+                FeatureRegistryEntry(
+                    id = "native_api_requirement",
+                    name = "${report.websiteName} Native API Access",
+                    description = "Lufash AI does not embed external websites in a browser or WebView. Connect an official API token or authorized backend proxy to import models and execute generations natively.",
+                    uiType = FeatureUiType.BROWSER_WORKSPACE,
+                    requiredInputs = listOf("Official API Token or Authorized Backend Proxy"),
+                    outputType = "Native AI Models & Jobs",
+                    authRequired = true,
+                    executionMethod = WebsiteIntegrationMethod.NO_AUTHORIZED_API,
+                    classification = FeatureClassification.BROWSER_WORKSPACE_ONLY,
+                    integrationStatus = "No Authorized Native API",
+                    sourcePageUrl = report.resolvedUrl,
+                )
             )
-        )
+        }
 
         // Register public documentation link if actually discovered
         if (report.documentationUrls.isNotEmpty()) {
             rawEntries.add(
                 FeatureRegistryEntry(
                     id = "public_documentation",
-                    name = "Public Documentation",
+                    name = "Public API Documentation",
                     description = "Official docs discovered during public website inspection (${report.documentationUrls.size} link(s)).",
                     uiType = FeatureUiType.DOCS_VIEWER,
-                    outputType = "Documentation Page",
+                    outputType = "Documentation Metadata",
                     authRequired = false,
-                    executionMethod = WebsiteIntegrationMethod.AUTHORIZED_WEB_SESSION,
-                    classification = FeatureClassification.FULLY_INTEGRATABLE,
-                    integrationStatus = "Verified Public Link",
+                    executionMethod = WebsiteIntegrationMethod.NATIVE_OFFICIAL_API,
+                    classification = FeatureClassification.PARTIALLY_SUPPORTED,
+                    integrationStatus = "Reference Discovered",
                     sourcePageUrl = report.documentationUrls.first(),
                     isExecutionVerified = true,
                 )

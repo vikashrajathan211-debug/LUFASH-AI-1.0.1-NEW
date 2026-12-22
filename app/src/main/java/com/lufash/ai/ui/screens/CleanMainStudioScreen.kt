@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Clear
@@ -50,7 +51,6 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.VideoCameraBack
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -191,10 +192,28 @@ fun CleanMainStudioScreen(
         }
     }
     val durationChoices = listOf(5, 8, 10)
-    val modelDurations = if (isUsingConnectedProvider) selectedModel?.supportedDurationsSeconds.orEmpty() else durationChoices
+    val modelDurations = if (isUsingConnectedProvider && !selectedModel?.supportedDurationsSeconds.isNullOrEmpty()) {
+        selectedModel!!.supportedDurationsSeconds
+    } else {
+        durationChoices
+    }
+    val showT2vMode = !isUsingConnectedProvider || selectedModel == null || selectedModel.supportsTextToVideo
+    val showOmniMode = !isUsingConnectedProvider || selectedModel == null ||
+        selectedModel.supportsImageToVideo || selectedModel.maxReferenceImages > 0 ||
+        selectedModel.supportsFirstFrame || selectedModel.supportsLastFrame
+
+    LaunchedEffect(showT2vMode, showOmniMode) {
+        if (mode == CleanStudioMode.TEXT_TO_VIDEO && !showT2vMode && showOmniMode) {
+            mode = CleanStudioMode.OMNI_REFERENCE
+            filmViewModel.setGenerationMode("IMAGE_TO_VIDEO")
+        } else if (mode == CleanStudioMode.OMNI_REFERENCE && !showOmniMode && showT2vMode) {
+            mode = CleanStudioMode.TEXT_TO_VIDEO
+            filmViewModel.setGenerationMode("TEXT_TO_VIDEO")
+        }
+    }
 
     val activeRatio = if (isUsingConnectedProvider) filmState.selectedAspectRatio.ifBlank { supportedRatios.first() } else previewRatio
-    val activeDuration = if (isUsingConnectedProvider) filmState.selectedDuration ?: durationChoices.first() else previewDuration
+    val activeDuration = if (isUsingConnectedProvider) filmState.selectedDuration ?: modelDurations.first() else previewDuration
     val activeQuality = if (isUsingConnectedProvider) filmState.selectedResolution.ifBlank { supportedQualities.first() } else previewQuality
 
     val activeCamera = CinemaGearCatalog.CAMERAS.firstOrNull { it.id == selectedCameraId } ?: CinemaGearCatalog.CAMERAS.first()
@@ -346,37 +365,43 @@ fun CleanMainStudioScreen(
                     onOpenConnectedWebsite = onOpenConnectedWebsite,
                 )
 
-                // 3. GENERATION MODE (Text to Video / Omni Reference)
-                GlassCard(
-                    cornerRadius = 18.dp,
-                    contentPadding = PaddingValues(5.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                // 3. GENERATION MODE (dynamically hides unsupported mode for selected native model)
+                if (showT2vMode || showOmniMode) {
+                    GlassCard(
+                        cornerRadius = 18.dp,
+                        contentPadding = PaddingValues(5.dp),
                     ) {
-                        ModePill(
-                            label = "Text to Video",
-                            selected = mode == CleanStudioMode.TEXT_TO_VIDEO,
-                            onClick = {
-                                mode = CleanStudioMode.TEXT_TO_VIDEO
-                                filmViewModel.setGenerationMode("TEXT_TO_VIDEO")
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("clean_mode_t2v"),
-                        )
-                        ModePill(
-                            label = "Omni Reference",
-                            selected = mode == CleanStudioMode.OMNI_REFERENCE,
-                            onClick = {
-                                mode = CleanStudioMode.OMNI_REFERENCE
-                                filmViewModel.setGenerationMode("IMAGE_TO_VIDEO")
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("clean_mode_omni"),
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (showT2vMode) {
+                                ModePill(
+                                    label = "Text to Video",
+                                    selected = mode == CleanStudioMode.TEXT_TO_VIDEO,
+                                    onClick = {
+                                        mode = CleanStudioMode.TEXT_TO_VIDEO
+                                        filmViewModel.setGenerationMode("TEXT_TO_VIDEO")
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("clean_mode_t2v"),
+                                )
+                            }
+                            if (showOmniMode) {
+                                ModePill(
+                                    label = "Omni Reference",
+                                    selected = mode == CleanStudioMode.OMNI_REFERENCE,
+                                    onClick = {
+                                        mode = CleanStudioMode.OMNI_REFERENCE
+                                        filmViewModel.setGenerationMode("IMAGE_TO_VIDEO")
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("clean_mode_omni"),
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -428,23 +453,21 @@ fun CleanMainStudioScreen(
                         )
                     }
                     Spacer(modifier = Modifier.height(10.dp))
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        durationChoices.forEach { sec ->
-                            val supported = !isUsingConnectedProvider || modelDurations.isEmpty() || sec in modelDurations
+                        modelDurations.forEach { sec ->
                             CompactOptionChip(
                                 title = "$sec seconds",
-                                selected = activeDuration == sec && supported,
-                                enabled = supported,
+                                selected = activeDuration == sec,
+                                enabled = true,
                                 onClick = {
                                     previewDuration = sec
                                     filmViewModel.selectDuration(sec)
                                 },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("clean_duration_$sec"),
+                                modifier = Modifier.testTag("clean_duration_$sec"),
                             )
                         }
                     }
@@ -599,43 +622,54 @@ fun CleanMainStudioScreen(
                             .fillMaxWidth()
                             .testTag("clean_prompt_input"),
                     )
-                }
-
-                // Live remote job polling banner (only when genuinely polling an API job)
-                val activeJob = filmState.activeJob
-                if (activeJob != null) {
-                    GlassCard(variant = GlassCardVariant.Active, contentPadding = PaddingValues(12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = activeJob.statusDetail.ifBlank { "Processing on ${activeJob.providerName}…" },
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = LufashColors.InkPrimary,
-                                modifier = Modifier.weight(1f),
-                            )
-                            StatusBadge(text = activeJob.status.name, tone = BadgeTone.Info, showDot = true)
-                        }
-                        if (activeJob.remoteJobId.isNotBlank()) {
-                            Text(
-                                text = "Job ID: ${activeJob.remoteJobId}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LufashColors.InkMuted,
-                            )
-                        }
-                        if (activeJob.providerProgressPercent != null) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            LinearProgressIndicator(
-                                progress = { (activeJob.providerProgressPercent / 100f).coerceIn(0f, 1f) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(5.dp),
-                                color = LufashColors.AccentViolet,
-                                trackColor = LufashColors.SlateBorder,
-                            )
-                        }
+                    if (isUsingConnectedProvider && selectedModel?.supportsNegativePrompt == true) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = filmState.negativePrompt,
+                            onValueChange = { filmViewModel.updateNegativePrompt(it) },
+                            label = { Text("Negative Prompt (optional)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = LufashColors.InkPrimary,
+                                unfocusedTextColor = LufashColors.InkPrimary,
+                                focusedLabelColor = LufashColors.AccentPinkSoft,
+                                unfocusedLabelColor = LufashColors.InkMuted,
+                                cursorColor = LufashColors.AccentPink,
+                                focusedBorderColor = LufashColors.AccentPink,
+                                unfocusedBorderColor = LufashColors.AccentBorderIndigo,
+                                focusedContainerColor = LufashColors.GlassCool.copy(alpha = 0.72f),
+                                unfocusedContainerColor = LufashColors.GlassPearl.copy(alpha = 0.62f),
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("clean_negative_prompt_input"),
+                        )
+                    }
+                    if (isUsingConnectedProvider && selectedModel?.supportsSeed == true) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = filmState.seedInput,
+                            onValueChange = { filmViewModel.updateSeed(it) },
+                            label = { Text("Seed (optional)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = LufashColors.InkPrimary,
+                                unfocusedTextColor = LufashColors.InkPrimary,
+                                focusedLabelColor = LufashColors.AccentPinkSoft,
+                                unfocusedLabelColor = LufashColors.InkMuted,
+                                cursorColor = LufashColors.AccentPink,
+                                focusedBorderColor = LufashColors.AccentPink,
+                                unfocusedBorderColor = LufashColors.AccentBorderIndigo,
+                                focusedContainerColor = LufashColors.GlassCool.copy(alpha = 0.72f),
+                                unfocusedContainerColor = LufashColors.GlassPearl.copy(alpha = 0.62f),
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("clean_seed_input"),
+                        )
                     }
                 }
 
@@ -680,7 +714,7 @@ fun CleanMainStudioScreen(
                         )
                         .border(1.3.dp, LufashColors.GlassWhite.copy(alpha = 0.68f), RoundedCornerShape(16.dp))
                         .clickable(
-                            enabled = !isGenerating,
+                            enabled = selectedPlatform == MainPlatformOption.CONNECT_WEBSITE || !isGenerating,
                             interactionSource = genInteraction,
                             indication = ripple(color = LufashColors.GlassWhite.copy(alpha = 0.30f)),
                             onClick = {
@@ -696,8 +730,8 @@ fun CleanMainStudioScreen(
                                         studioViewModel.startLocalPreflightPipeline()
                                     }
                                     MainPlatformOption.CONNECT_WEBSITE -> {
-                                        if (filmState.websiteRecord == null) {
-                                            filmViewModel.showToast("Website connection required. Enter your website link & username.")
+                                        if (filmState.websiteRecord == null || filmState.models.isEmpty() || !filmState.hasStoredApiToken) {
+                                            filmViewModel.showToast("Authorized API credentials and synced models are required. Connect natively inside Lufash AI.")
                                             onOpenFilmStudioConnection()
                                             return@clickable
                                         }
@@ -705,9 +739,6 @@ fun CleanMainStudioScreen(
                                             "Shot direction: ${activeCamera.brand} ${activeCamera.model} with ${activeLens.brand} ${activeLens.model} lens look"
                                         )
                                         filmViewModel.generateCinematicVideo()
-                                        if (filmState.selectedModel == null) {
-                                            onOpenConnectedWebsite()
-                                        }
                                     }
                                 }
                             },
@@ -720,7 +751,7 @@ fun CleanMainStudioScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (isGenerating) {
+                        if (isGenerating && selectedPlatform != MainPlatformOption.CONNECT_WEBSITE) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(18.dp),
                                 color = LufashColors.GlassWhite,
@@ -778,7 +809,7 @@ fun CleanMainStudioScreen(
             },
             onOpenWebsite = if (filmState.websiteRecord != null) {
                 {
-                    filmViewModel.openConnectedWebsite()
+                    filmViewModel.openNativeStudioOrConnection()
                     onOpenConnectedWebsite()
                 }
             } else null,
@@ -799,7 +830,7 @@ fun CleanMainStudioScreen(
         val detail = if (isServerTarget) {
             "This marks the saved Lufash Server configuration as disconnected on this device until you reconnect."
         } else {
-            "Disconnecting will remove the connection to $targetName and clear its in-app browser session cookies. Your saved projects and reference images stay safe."
+            "Disconnecting will remove the connection to $targetName and clear its encrypted API credentials. Your saved projects and reference images stay safe."
         }
         DisconnectConfirmDialog(
             targetName = targetName,

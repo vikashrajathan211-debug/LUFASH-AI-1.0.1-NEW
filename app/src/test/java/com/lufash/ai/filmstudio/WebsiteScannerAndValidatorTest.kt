@@ -1,6 +1,8 @@
 package com.lufash.ai.filmstudio
 
 import com.lufash.ai.filmstudio.model.FeatureSupportStatus
+import com.lufash.ai.filmstudio.model.FilmStudioModel
+import com.lufash.ai.filmstudio.model.ProviderType
 import com.lufash.ai.filmstudio.model.WebsiteAuthVerificationState
 import com.lufash.ai.filmstudio.model.WebsiteIntegrationMethod
 import com.lufash.ai.filmstudio.model.WebsiteModelCapability
@@ -68,7 +70,7 @@ class WebsiteScannerAndValidatorTest {
         )
 
         assertEquals("CinemaGen Studio", report.websiteName)
-        assertEquals(WebsiteIntegrationMethod.AUTHORIZED_WEB_SESSION, report.integrationMethod)
+        assertEquals(WebsiteIntegrationMethod.NO_AUTHORIZED_API, report.integrationMethod)
         assertTrue(report.publicScanAllowed)
         assertTrue(report.documentationUrls.any { it.contains("/docs") })
 
@@ -99,7 +101,7 @@ class WebsiteScannerAndValidatorTest {
         assertFalse(report.publicScanAllowed)
         assertFalse(report.embedsInWebViewAllowed)
         assertEquals(WebsiteAuthVerificationState.BLOCKED_BY_SITE, report.authVerificationState)
-        assertEquals(WebsiteIntegrationMethod.EXTERNAL_BROWSER_ONLY, report.integrationMethod)
+        assertEquals(WebsiteIntegrationMethod.NO_AUTHORIZED_API, report.integrationMethod)
     }
 
     @Test
@@ -151,5 +153,45 @@ class WebsiteScannerAndValidatorTest {
         assertEquals(OnlineConnectionState.WEBSITE_CONNECTION_REQUIRED, onlineWifi.resolveAppState(isWebsiteConnected = false))
         assertEquals(OnlineConnectionState.SERVER_UNAVAILABLE, onlineWifi.resolveAppState(isWebsiteConnected = true, isWebsiteReachable = false))
         assertEquals(OnlineConnectionState.ONLINE, onlineWifi.resolveAppState(isWebsiteConnected = true, isWebsiteReachable = true))
+    }
+
+    @Test
+    fun htmlAnalyzer_computesModelCatalogDiffAccurately() {
+        val oldModelKeep = FilmStudioModel(
+            id = "m_keep",
+            name = "Keep v1",
+            version = "1",
+            providerName = "Test API",
+            providerType = ProviderType.OPENAI_COMPAT,
+            maxReferenceImages = 2,
+            supportedDurationsSeconds = listOf(5),
+        )
+        val oldModelRemoved = FilmStudioModel(
+            id = "m_old",
+            name = "Deprecated Model",
+            version = "1",
+            providerName = "Test API",
+            providerType = ProviderType.OPENAI_COMPAT,
+        )
+        val newModelUpdated = oldModelKeep.copy(maxReferenceImages = 4, supportedDurationsSeconds = listOf(5, 10))
+        val newModelAdded = FilmStudioModel(
+            id = "m_new",
+            name = "Cinema Ultra",
+            version = "2",
+            providerName = "Test API",
+            providerType = ProviderType.OPENAI_COMPAT,
+        )
+
+        val diff = WebsiteHtmlAnalyzer.computeModelCatalogDiff(
+            previousModels = listOf(oldModelKeep, oldModelRemoved),
+            currentModels = listOf(newModelUpdated, newModelAdded),
+            comparedAgainstMillis = 12345L,
+        )
+
+        assertNotNull(diff)
+        assertTrue(diff!!.hasChanges)
+        assertEquals(listOf("Cinema Ultra"), diff.addedModels)
+        assertEquals(listOf("Deprecated Model"), diff.removedModels)
+        assertEquals(listOf("Keep v1"), diff.changedModels)
     }
 }
