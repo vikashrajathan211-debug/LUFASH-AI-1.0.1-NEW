@@ -180,19 +180,41 @@ fun FilmStudioWorkspaceScreen(
                     onDismissJob = { viewModel.dismissLiveJob(it) },
                 )
 
-                // Honest notice when displaying modules recreated from public website scanning
+                // Show active authorized execution session or honest missing-requirement notice
                 if (state.websiteRecord != null) {
-                    GlassCard(variant = GlassCardVariant.Warning, contentPadding = PaddingValues(14.dp)) {
-                        Text(
-                            text = "Recreated from public scan of ${state.websiteRecord.websiteName}. Remote video generation is unavailable because no authorized execution backend is connected.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = LufashColors.StatusWarning,
-                        )
+                    val session = state.authorizedSession
+                    if (state.hasAuthorizedExecutionSession && session != null) {
+                        val creditsText = session.remainingCredits?.let { " · $it credits" }.orEmpty()
+                        val resText = if (session.resolutionLimit.isNotBlank()) " · max ${session.resolutionLimit}" else ""
+                        GlassCard(variant = GlassCardVariant.Active, contentPadding = PaddingValues(14.dp)) {
+                            Text(
+                                text = "Authorized on ${state.websiteRecord.websiteName} (${session.planName}$creditsText$resText). Video generation executes directly on ${state.websiteRecord.websiteName}'s official MCP server.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LufashColors.StatusSuccess,
+                            )
+                        }
+                    } else {
+                        val workflow = state.websiteRecord.executionWorkflow
+                        GlassCard(variant = GlassCardVariant.Warning, contentPadding = PaddingValues(14.dp)) {
+                            Text(
+                                text = if (workflow?.supportsAuthorizedExecution == true) {
+                                    "Official OAuth 2.1 + MCP workflow detected on ${state.websiteRecord.websiteName}. Authorize your session in Website Connection to enable real video generation."
+                                } else {
+                                    workflow?.missingRequirement?.ifBlank { null }
+                                        ?: "Recreated from public scan of ${state.websiteRecord.websiteName}. Remote video generation is unavailable because no authorized execution workflow was detected."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LufashColors.StatusWarning,
+                            )
+                        }
                     }
                 }
 
                 // 6. DISCOVERED AI VIDEO MODELS
-                SectionHeader("DISCOVERED AI VIDEO MODELS", "${state.models.size} from public spec")
+                SectionHeader(
+                    title = "DISCOVERED AI VIDEO MODELS",
+                    subtitle = if (state.hasAuthorizedExecutionSession) "${state.models.size} authorized" else "${state.models.size} from public spec",
+                )
                 if (state.models.isEmpty()) {
                     GlassCard(variant = GlassCardVariant.Warning) {
                         Text(

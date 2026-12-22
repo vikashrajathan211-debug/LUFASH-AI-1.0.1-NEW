@@ -1,5 +1,7 @@
 package com.lufash.ai
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -82,6 +84,9 @@ import com.lufash.ai.ui.theme.LufashColors
 import com.lufash.ai.ui.theme.LufashTheme
 import com.lufash.ai.viewmodel.StudioViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
@@ -119,19 +124,42 @@ object FilmStudioRoute
 object WelcomeLoginRoute
 
 class MainActivity : ComponentActivity() {
+    private val _oauthCallbackUri = MutableStateFlow<Uri?>(null)
+    private val oauthCallbackUri: StateFlow<Uri?> = _oauthCallbackUri.asStateFlow()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleIncomingOAuthIntent(intent)
         enableEdgeToEdge()
         setContent {
             LufashTheme {
-                LufashRootApp()
+                LufashRootApp(
+                    oauthCallbackUri = oauthCallbackUri,
+                    onConsumeOAuthCallback = { _oauthCallbackUri.value = null },
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingOAuthIntent(intent)
+    }
+
+    private fun handleIncomingOAuthIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "com.aistudio.lufashai.kxqmzp" && data.host == "oauth") {
+            _oauthCallbackUri.value = data
         }
     }
 }
 
 @Composable
-private fun LufashRootApp() {
+private fun LufashRootApp(
+    oauthCallbackUri: StateFlow<Uri?>,
+    onConsumeOAuthCallback: () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val localStore = remember(context) { LocalStudioStore(context) }
@@ -165,7 +193,26 @@ private fun LufashRootApp() {
     val filmViewModel: FilmStudioViewModel = viewModel()
     val state by studioViewModel.uiState.collectAsStateWithLifecycle()
     val filmState by filmViewModel.uiState.collectAsStateWithLifecycle()
+    val pendingAuthUrl by filmViewModel.pendingAuthLaunchUrl.collectAsStateWithLifecycle()
+    val incomingOAuthUri by oauthCallbackUri.collectAsStateWithLifecycle()
     val navController = rememberNavController()
+
+    LaunchedEffect(pendingAuthUrl) {
+        val url = pendingAuthUrl ?: return@LaunchedEffect
+        filmViewModel.consumeAuthLaunchUrl()
+        runCatching {
+            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            context.startActivity(viewIntent)
+        }.onFailure {
+            filmViewModel.showToast("Could not open system browser for OAuth consent.")
+        }
+    }
+
+    LaunchedEffect(incomingOAuthUri) {
+        val uri = incomingOAuthUri ?: return@LaunchedEffect
+        onConsumeOAuthCallback()
+        filmViewModel.handleOAuthCallbackUri(uri)
+    }
 
     // Keep session persistently synced with official Firebase Auth state across restarts
     DisposableEffect(Unit) {

@@ -20,6 +20,7 @@ enum class ScanStageStatus {
 @Serializable
 enum class ProviderType(val label: String) {
     PUBLIC_SCANNER("Public Website Scanner"),
+    MCP_OAUTH("Official MCP + OAuth 2.1"),
     CUSTOM_PROXY("Lufash Backend Proxy"),
     RUNWAY("Runway Official API"),
     LUMA("Luma Dream Machine API"),
@@ -221,6 +222,9 @@ data class FilmStudioUiState(
     val statusToast: String? = null,
     val liveScan: LiveScanState = LiveScanState(),
     val liveJobs: List<LiveProcessingJob> = emptyList(),
+    val authorizedSession: AuthorizedSessionStatus? = null,
+    val isAuthorizingSession: Boolean = false,
+    val authStatusMessage: String? = null,
 ) {
     val selectedModel: FilmStudioModel?
         get() = models.firstOrNull { it.id == selectedModelId } ?: models.firstOrNull()
@@ -230,6 +234,9 @@ data class FilmStudioUiState(
 
     val isAccountVerified: Boolean
         get() = websiteRecord?.isAccountVerified == true
+
+    val hasAuthorizedExecutionSession: Boolean
+        get() = authorizedSession != null && connection?.providerType == ProviderType.MCP_OAUTH
 
     val modelCategories: List<String>
         get() = if (models.isEmpty()) emptyList()

@@ -204,21 +204,29 @@ object WebsiteScanner {
             if (robotsBlocks) "Automated crawling restricted by robots.txt" else "Public inspection permitted",
         )
 
-        // Stage 6: Probe public OpenAPI / Swagger / AI plugin manifest
-        mark(6, ScanStageStatus.PROCESSING, "Checking public OpenAPI / app manifest")
+        // Stage 6: Probe public OpenAPI / Swagger / AI plugin manifest AND official OAuth 2.1 + MCP execution workflows
+        mark(6, ScanStageStatus.PROCESSING, "Checking OpenAPI spec & official OAuth 2.1 / MCP workflows")
         val (openApiUrl, openApiModels) = probePublicOpenApi(baseOrigin)
+        val executionWorkflow = McpWorkflowDiscovery.discover(baseOrigin, pageResponse.body)
         modelsDiscovered = openApiModels.size
         emitProgress(
-            label = if (openApiModels.isNotEmpty()) {
-                "Found $modelsDiscovered public spec model(s)"
-            } else {
-                "No public OpenAPI spec exposed"
+            label = when {
+                executionWorkflow.supportsAuthorizedExecution -> "Official OAuth 2.1 + MCP workflow detected!"
+                openApiModels.isNotEmpty() -> "Found $modelsDiscovered public spec model(s)"
+                else -> "No official OAuth/MCP execution endpoint advertised"
             },
         )
         mark(
             6,
             ScanStageStatus.COMPLETED,
-            if (openApiModels.isNotEmpty()) "Found ${openApiModels.size} public spec model(s)" else "No public OpenAPI spec exposed",
+            buildString {
+                if (executionWorkflow.supportsAuthorizedExecution) {
+                    append("Authorized MCP + OAuth 2.1 workflow found")
+                } else {
+                    append("No official OAuth/MCP workflow found")
+                }
+                if (openApiModels.isNotEmpty()) append(" · ${openApiModels.size} spec model(s)")
+            },
         )
 
         currentCoroutineContext().ensureActive()
@@ -375,10 +383,12 @@ object WebsiteScanner {
             authVerificationState = finalAuthState,
             integrationMethod = integrationMethod,
             scanSummary = when {
+                executionWorkflow.supportsAuthorizedExecution ->
+                    "Official OAuth 2.1 + MCP execution workflow discovered at ${executionWorkflow.resourceUrl}. Tap Authorize Execution Session to load your real models, check credits, and generate videos inside Lufash AI — no password, API key, or external dashboard needed."
                 specModels.isNotEmpty() ->
-                    "Scanned $pagesAnalyzed public page(s) and discovered ${specModels.size} model spec(s) plus $modulesDiscovered module(s). UI recreated natively inside Lufash AI; remote video generation is unavailable without an authorized execution backend."
+                    "Scanned $pagesAnalyzed public page(s) and discovered ${specModels.size} model spec(s) plus $modulesDiscovered module(s). ${executionWorkflow.missingRequirement}"
                 featuresRecreated > 0 ->
-                    "Scanned $pagesAnalyzed public page(s) and recreated $featuresRecreated module(s) inside Lufash AI. No public model specs were exposed, and remote video generation requires an authorized execution backend."
+                    "Scanned $pagesAnalyzed public page(s) and recreated $featuresRecreated module(s) inside Lufash AI. ${executionWorkflow.missingRequirement}"
                 initialReport.botProtectionDetected ->
                     "The site returned bot protection / access restrictions. Public scan stopped politely without bypassing controls."
                 else -> initialReport.scanSummary
@@ -403,6 +413,7 @@ object WebsiteScanner {
             integrationPhase = integrationPhase,
             modelCatalogDiff = modelCatalogDiff,
             discoveredModelCount = specModels.size,
+            executionWorkflow = executionWorkflow,
         )
 
         val connectionRecord = ProviderConnection(

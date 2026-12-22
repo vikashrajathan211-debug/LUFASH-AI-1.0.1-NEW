@@ -161,6 +161,61 @@ data class WebsiteCompatibilityReport(
         get() = features.count { it.status == FeatureSupportStatus.UNSUPPORTED || it.status == FeatureSupportStatus.NOT_DETECTED }
 }
 
+@Serializable
+enum class ExecutionWorkflowType(val label: String) {
+    MCP_OAUTH_2_1("Official MCP + OAuth 2.1 (PKCE)"),
+    NONE_AVAILABLE("No Authorized Workflow Detected"),
+}
+
+@Serializable
+data class DiscoveredExecutionWorkflow(
+    val type: ExecutionWorkflowType = ExecutionWorkflowType.NONE_AVAILABLE,
+    val resourceUrl: String = "",
+    val authorizationServerUrl: String = "",
+    val authorizationEndpoint: String = "",
+    val tokenEndpoint: String = "",
+    val registrationEndpoint: String = "",
+    val scopesSupported: List<String> = emptyList(),
+    val browserAutomationPermitted: Boolean = false,
+    val requiresPaidApiKey: Boolean = false,
+    val summary: String = "",
+    val missingRequirement: String = "",
+) {
+    val supportsAuthorizedExecution: Boolean
+        get() = type == ExecutionWorkflowType.MCP_OAUTH_2_1 &&
+            resourceUrl.isNotBlank() &&
+            authorizationEndpoint.isNotBlank() &&
+            tokenEndpoint.isNotBlank()
+}
+
+@Serializable
+data class AuthorizedSessionStatus(
+    val host: String,
+    val resourceUrl: String,
+    val accountIdentity: String = "",
+    val authMethod: String = "OAuth 2.1 + PKCE",
+    val planName: String = "Unknown",
+    val remainingCredits: Int? = null,
+    val resolutionLimit: String = "",
+    val supportsFreeExecution: Boolean? = null,
+    val limitationMessage: String = "",
+    val toolsDiscovered: List<String> = emptyList(),
+    val checkedAtMillis: Long = 0L,
+)
+
+@Serializable
+data class PendingMcpOAuthSession(
+    val state: String,
+    val codeVerifier: String,
+    val clientId: String,
+    val tokenEndpoint: String,
+    val resourceUrl: String,
+    val host: String,
+    val redirectUri: String,
+    val accountIdentity: String,
+    val createdAtMillis: Long,
+)
+
 /**
  * Saved website connection record.
  * IMPORTANT: `username` MUST ALWAYS preserve exact spelling and uppercase/lowercase characters.
@@ -184,6 +239,7 @@ data class WebsiteConnectionRecord(
     val integrationPhase: NativeIntegrationPhase = NativeIntegrationPhase.ANALYSIS_COMPLETE,
     val modelCatalogDiff: ModelCatalogDiff? = null,
     val discoveredModelCount: Int = 0,
+    val executionWorkflow: DiscoveredExecutionWorkflow? = null,
 ) {
     val isAccountVerified: Boolean
         get() = authState == WebsiteAuthVerificationState.SESSION_AUTHORIZED

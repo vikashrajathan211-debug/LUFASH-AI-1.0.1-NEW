@@ -186,6 +186,7 @@ fun MainPlatformSelector(
                 val badgeText = when {
                     !connectivity.hasInternet -> "NO INTERNET"
                     selectedPlatform == MainPlatformOption.CONNECT_WEBSITE -> when {
+                        filmState.hasAuthorizedExecutionSession -> "AUTHORIZED"
                         filmState.isAccountVerified -> "VERIFIED"
                         filmState.websiteRecord != null -> "SCANNED"
                         else -> "CONNECT"
@@ -195,7 +196,7 @@ fun MainPlatformSelector(
                 }
                 val badgeTone = when {
                     !connectivity.hasInternet -> BadgeTone.Error
-                    selectedPlatform == MainPlatformOption.CONNECT_WEBSITE && filmState.isAccountVerified -> BadgeTone.Success
+                    selectedPlatform == MainPlatformOption.CONNECT_WEBSITE && (filmState.hasAuthorizedExecutionSession || filmState.isAccountVerified) -> BadgeTone.Success
                     selectedPlatform == MainPlatformOption.CONNECT_WEBSITE && filmState.websiteRecord != null -> BadgeTone.Info
                     selectedPlatform == MainPlatformOption.MOBILE -> BadgeTone.Info
                     else -> BadgeTone.Warning
@@ -385,9 +386,21 @@ fun MainPlatformSelector(
                                     showDot = true,
                                 )
                             }
+                            filmState.authorizedSession?.takeIf { filmState.hasAuthorizedExecutionSession }?.let { session ->
+                                val creditsPart = session.remainingCredits?.let { " · $it credits" }.orEmpty()
+                                Text(
+                                    text = "Authorized (${session.planName}$creditsPart) · Official MCP + OAuth 2.1",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = LufashColors.StatusSuccess,
+                                )
+                            }
                             if (filmState.models.isNotEmpty()) {
                                 Text(
-                                    text = "${filmState.models.size} Native Model(s) Synced",
+                                    text = if (filmState.hasAuthorizedExecutionSession) {
+                                        "${filmState.models.size} Live Authorized Model(s)"
+                                    } else {
+                                        "${filmState.models.size} Model Spec(s) Discovered"
+                                    },
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = LufashColors.InkSecondary,
                                 )
@@ -464,10 +477,25 @@ fun MainPlatformSelector(
                                 }
                             } else {
                                 Text(
-                                    text = "No public model specs discovered yet. Recreated modules appear in Studio; remote generation is unavailable without an authorized execution backend.",
+                                    text = if (record.executionWorkflow?.supportsAuthorizedExecution == true) {
+                                        "Official OAuth 2.1 + MCP workflow detected. Tap Authorize Session to load live video models and enable generation."
+                                    } else {
+                                        record.executionWorkflow?.missingRequirement?.ifBlank { null }
+                                            ?: "No public model specs discovered yet. Recreated modules appear in Studio; remote generation requires an authorized workflow."
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = LufashColors.StatusWarning,
                                 )
+                            }
+                            if (!filmState.hasAuthorizedExecutionSession && record.executionWorkflow?.supportsAuthorizedExecution == true) {
+                                GlassGradientButton(
+                                    onClick = { onOpenWebsiteConnectionScreen?.invoke() ?: onOpenManageConnection() },
+                                    fullWidth = true,
+                                    minHeight = 48.dp,
+                                    modifier = Modifier.testTag("inline_authorize_session_button"),
+                                ) {
+                                    Text("Authorize Session (OAuth 2.1)")
+                                }
                             }
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),

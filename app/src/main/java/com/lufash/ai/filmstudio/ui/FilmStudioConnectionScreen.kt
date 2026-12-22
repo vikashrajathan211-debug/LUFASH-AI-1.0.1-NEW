@@ -73,6 +73,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lufash.ai.R
+import com.lufash.ai.filmstudio.model.AuthorizedSessionStatus
+import com.lufash.ai.filmstudio.model.DiscoveredExecutionWorkflow
 import com.lufash.ai.filmstudio.model.FeatureSupportStatus
 import com.lufash.ai.filmstudio.model.FilmStudioUiState
 import com.lufash.ai.filmstudio.model.ModelCatalogDiff
@@ -379,7 +381,7 @@ fun FilmStudioConnectionScreen(
                     ) {
                         Icon(Icons.Filled.Security, contentDescription = null, tint = LufashColors.StatusSuccess, modifier = Modifier.size(18.dp))
                         Text(
-                            text = "Public scan only. Supported modules are recreated natively inside Lufash AI. Features requiring an authorized backend are marked Unavailable.",
+                            text = "Scans public pages and probes for official OAuth 2.1 + MCP workflows. No password, API key, cookie scraping, or dashboard browsing is used.",
                             style = MaterialTheme.typography.bodySmall,
                             color = LufashColors.InkSecondary,
                         )
@@ -606,6 +608,17 @@ fun FilmStudioConnectionScreen(
 
                 // Website Connection Dashboard & Compatibility Report (real scanned data only)
                 state.websiteRecord?.let { record ->
+                    record.executionWorkflow?.let { workflow ->
+                        AuthorizedExecutionWorkflowCard(
+                            websiteName = record.websiteName,
+                            workflow = workflow,
+                            session = state.authorizedSession,
+                            isAuthorizing = state.isAuthorizingSession,
+                            statusMessage = state.authStatusMessage,
+                            onAuthorize = { viewModel.startAuthorizedSession() },
+                            onRefreshSession = { viewModel.refreshAuthorizedSessionAndModels() },
+                        )
+                    }
                     WebsiteConnectionDashboardCard(
                         record = record,
                         discoveredModelsCount = state.models.size,
@@ -934,6 +947,180 @@ private fun ScanDiffCard(diff: WebsiteScanDiff) {
         diff.addedModels.forEach { Text("+ Model: $it", style = MaterialTheme.typography.bodySmall, color = LufashColors.StatusSuccess) }
         diff.removedModels.forEach { Text("− Model removed: $it", style = MaterialTheme.typography.bodySmall, color = LufashColors.StatusWarning) }
         diff.referenceLimitChanged?.let { Text("• Reference limit: $it", style = MaterialTheme.typography.bodySmall, color = LufashColors.AccentCyan) }
+    }
+}
+
+@Composable
+private fun AuthorizedExecutionWorkflowCard(
+    websiteName: String,
+    workflow: DiscoveredExecutionWorkflow,
+    session: AuthorizedSessionStatus?,
+    isAuthorizing: Boolean,
+    statusMessage: String?,
+    onAuthorize: () -> Unit,
+    onRefreshSession: () -> Unit,
+) {
+    val supported = workflow.supportsAuthorizedExecution
+    val isConnected = session != null && supported
+
+    GlassCard(
+        variant = when {
+            isConnected -> GlassCardVariant.Active
+            supported -> GlassCardVariant.Default
+            else -> GlassCardVariant.Warning
+        },
+        contentPadding = PaddingValues(16.dp),
+        modifier = Modifier.testTag("authorized_execution_workflow_card"),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (supported) "Authorized Execution Workflow" else "Execution Workflow Unavailable",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = LufashColors.InkPrimary,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            StatusBadge(
+                text = when {
+                    isConnected -> "SESSION AUTHORIZED"
+                    supported -> "OAUTH 2.1 + MCP"
+                    else -> "MISSING REQUIREMENT"
+                },
+                tone = when {
+                    isConnected -> BadgeTone.Success
+                    supported -> BadgeTone.Info
+                    else -> BadgeTone.Warning
+                },
+                showDot = true,
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        if (supported) {
+            Text(
+                text = workflow.summary.ifBlank {
+                    "Official MCP + OAuth 2.1 (PKCE) execution server detected for $websiteName. Approve once in your system browser — no password, API key, or external dashboard needed for video generation."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = LufashColors.InkSecondary,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(LufashColors.GlassCool.copy(alpha = 0.72f))
+                    .border(1.dp, LufashColors.SlateBorder, RoundedCornerShape(12.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                DashRow("Protocol", workflow.type.label)
+                DashRow("MCP Endpoint", workflow.resourceUrl)
+                DashRow("Browser Scraping", "Not permitted (official OAuth used)")
+                session?.let { s ->
+                    if (s.accountIdentity.isNotBlank()) DashRow("Account", s.accountIdentity)
+                    DashRow("Plan", s.planName)
+                    s.remainingCredits?.let { DashRow("Credits", "$it remaining") }
+                    if (s.resolutionLimit.isNotBlank()) DashRow("Max Resolution", s.resolutionLimit)
+                    DashRow("MCP Tools", "${s.toolsDiscovered.size} discovered")
+                }
+            }
+            if (!session?.limitationMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = session!!.limitationMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LufashColors.StatusWarning,
+                )
+            }
+            if (!statusMessage.isNullOrBlank() && statusMessage != session?.limitationMessage) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = statusMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LufashColors.AccentCyan,
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            if (isConnected) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    GlassGradientButton(
+                        onClick = onRefreshSession,
+                        enabled = !isAuthorizing,
+                        minHeight = 48.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("sync_mcp_models_button"),
+                    ) {
+                        if (isAuthorizing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                color = LufashColors.GlassWhite,
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        Text("Sync Models", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    GlassGradientButton(
+                        onClick = onAuthorize,
+                        enabled = !isAuthorizing,
+                        variant = GlassButtonVariant.Subtle,
+                        minHeight = 48.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("reauthorize_mcp_session_button"),
+                    ) {
+                        Text("Re-Authorize", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            } else {
+                GlassGradientButton(
+                    onClick = onAuthorize,
+                    enabled = !isAuthorizing,
+                    fullWidth = true,
+                    minHeight = 50.dp,
+                    modifier = Modifier.testTag("authorize_mcp_session_button"),
+                ) {
+                    if (isAuthorizing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = LufashColors.GlassWhite,
+                            strokeWidth = 2.dp,
+                        )
+                        Text("AUTHORIZING…")
+                    } else {
+                        Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("AUTHORIZE EXECUTION SESSION")
+                    }
+                }
+            }
+        } else {
+            Text(
+                text = workflow.missingRequirement.ifBlank {
+                    "No official OAuth 2.1 + MCP execution endpoint was advertised by $websiteName. Automated browser scraping and cookie extraction are not permitted."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = LufashColors.StatusWarning,
+            )
+            if (!statusMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = statusMessage,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = LufashColors.InkMuted,
+                )
+            }
+        }
     }
 }
 

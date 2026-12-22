@@ -731,7 +731,14 @@ fun CleanMainStudioScreen(
                                     }
                                     MainPlatformOption.CONNECT_WEBSITE -> {
                                         if (filmState.websiteRecord == null) {
-                                            filmViewModel.showToast("Scan a website first to recreate its supported modules inside Lufash AI.")
+                                            filmViewModel.showToast("Scan a website first to detect an authorized workflow.")
+                                            onOpenFilmStudioConnection()
+                                            return@clickable
+                                        }
+                                        if (!filmState.hasAuthorizedExecutionSession &&
+                                            filmState.websiteRecord?.executionWorkflow?.supportsAuthorizedExecution == true
+                                        ) {
+                                            filmViewModel.showToast("Authorize your OAuth 2.1 + MCP session to generate real videos.")
                                             onOpenFilmStudioConnection()
                                             return@clickable
                                         }

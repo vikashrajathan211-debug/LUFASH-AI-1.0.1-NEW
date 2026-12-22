@@ -21,19 +21,26 @@ import com.lufash.ai.filmstudio.model.FilmStudioModel
 import com.lufash.ai.filmstudio.model.FilmStudioProjectItem
 import com.lufash.ai.filmstudio.model.FilmStudioSubRoute
 import com.lufash.ai.filmstudio.model.FilmStudioUiState
+import com.lufash.ai.filmstudio.model.LiveGenerationStage
 import com.lufash.ai.filmstudio.model.LiveProcessingJob
 import com.lufash.ai.filmstudio.model.LiveScanState
+import com.lufash.ai.filmstudio.model.NativeIntegrationPhase
+import com.lufash.ai.filmstudio.model.ProviderConnection
 import com.lufash.ai.filmstudio.model.ProviderType
 import com.lufash.ai.filmstudio.model.ScanStageStatus
 import com.lufash.ai.filmstudio.model.WebsiteAuthVerificationState
+import com.lufash.ai.filmstudio.model.WebsiteIntegrationMethod
 import com.lufash.ai.filmstudio.model.WebsiteScanErrorType
 import com.lufash.ai.filmstudio.model.defaultScanStages
+import com.lufash.ai.filmstudio.network.McpOAuthClient
+import com.lufash.ai.filmstudio.network.McpVideoExecutionClient
 import com.lufash.ai.filmstudio.network.RealTimeJobTracker
 import com.lufash.ai.filmstudio.network.ScanOutcome
 import com.lufash.ai.filmstudio.network.UrlSecurityValidator
 import com.lufash.ai.filmstudio.network.UrlValidationResult
 import com.lufash.ai.filmstudio.network.WebsiteScanner
 import com.lufash.ai.filmstudio.security.SecureCredentialStore
+import java.net.URI
 import com.lufash.ai.network.ConnectivitySnapshot
 import com.lufash.ai.network.OnlineConnectionState
 import com.lufash.ai.network.OnlineConnectivityMonitor
@@ -57,9 +64,13 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
     private var scanJob: Job? = null
     private var tickerJob: Job? = null
     private var toastJob: Job? = null
+    private val jobPollers = mutableMapOf<String, Job>()
 
     private val _uiState = MutableStateFlow(FilmStudioUiState())
     val uiState: StateFlow<FilmStudioUiState> = _uiState.asStateFlow()
+
+    private val _pendingAuthLaunchUrl = MutableStateFlow<String?>(null)
+    val pendingAuthLaunchUrl: StateFlow<String?> = _pendingAuthLaunchUrl.asStateFlow()
 
     private val _liveTickMillis = MutableStateFlow(System.currentTimeMillis())
     val liveTickMillis: StateFlow<Long> = _liveTickMillis.asStateFlow()
@@ -95,6 +106,8 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     override fun onCleared() {
+        jobPollers.values.forEach { it.cancel() }
+        jobPollers.clear()
         connectivityMonitor.stop()
         super.onCleared()
     }
@@ -105,6 +118,7 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
 
         val savedRecord = store.loadWebsiteConnectionRecord()
         val savedConn = store.loadConnection()
+        val savedAuthSession = store.loadAuthorizedSessionStatus()
         val savedModels = store.loadDiscoveredModels()
         val jobs = store.loadJobsHistory()
         val savedLiveJobs = store.loadLiveJobs()
@@ -122,6 +136,7 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                 subRoute = FilmStudioSubRoute.CONNECTION,
                 connection = savedConn,
                 websiteRecord = savedRecord,
+                authorizedSession = savedAuthSession,
                 websiteUrlInput = savedRecord?.websiteUrl ?: savedConn?.websiteUrl.orEmpty(),
                 websiteUsernameInput = savedRecord?.username.orEmpty(),
                 models = savedModels,
@@ -238,34 +253,77 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                     )
                 ) {
                     is ScanOutcome.Success -> {
+                        val activeAuthSession = _uiState.value.authorizedSession
+                        val keepAuthorized = activeAuthSession != null &&
+                            activeAuthSession.host.equals(outcome.record.host, ignoreCase = true)
+                        val mergedRecord = if (keepAuthorized) {
+                            outcome.record.copy(
+                                authState = WebsiteAuthVerificationState.SESSION_AUTHORIZED,
+                                integrationMethod = WebsiteIntegrationMethod.NATIVE_OFFICIAL_API,
+                                integrationPhase = if (_uiState.value.models.isNotEmpty()) {
+                                    NativeIntegrationPhase.NATIVE_INTEGRATION_COMPLETE
+                                } else {
+                                    NativeIntegrationPhase.AUTHENTICATION_COMPLETE
+                                },
+                                sessionVerifiedAtMillis = activeAuthSession!!.checkedAtMillis,
+                            )
+                        } else {
+                            outcome.record
+                        }
+                        val mergedConn = if (keepAuthorized) {
+                            outcome.connection.copy(
+                                providerType = ProviderType.MCP_OAUTH,
+                                apiBaseUrl = activeAuthSession!!.resourceUrl,
+                                health = ConnectionHealth.CONNECTED,
+                                authStatus = "Authorized OAuth 2.1 (MCP)",
+                                modelCount = _uiState.value.models.size,
+                            )
+                        } else {
+                            outcome.connection
+                        }
+                        val mergedModels = if (keepAuthorized && _uiState.value.models.isNotEmpty()) {
+                            _uiState.value.models
+                        } else {
+                            outcome.models
+                        }
+                        if (keepAuthorized) {
+                            store.saveWebsiteConnectionRecord(mergedRecord)
+                            store.saveConnection(mergedConn)
+                            store.saveDiscoveredModels(mergedModels)
+                        }
                         val previousSelectionId = _uiState.value.selectedModelId
-                        val preservedModel = outcome.models.firstOrNull { it.id == previousSelectionId }
-                            ?: outcome.models.firstOrNull()
-                        val pages = outcome.record.universalProfile?.pagesAnalyzedCount
+                        val preservedModel = mergedModels.firstOrNull { it.id == previousSelectionId }
+                            ?: mergedModels.firstOrNull()
+                        val pages = mergedRecord.universalProfile?.pagesAnalyzedCount
                             ?: _uiState.value.liveScan.pagesAnalyzedCount.coerceAtLeast(1)
-                        val modules = outcome.record.universalProfile?.featureRegistry?.size
+                        val modules = mergedRecord.universalProfile?.featureRegistry?.size
                             ?: _uiState.value.liveScan.modulesDiscoveredCount
                         _uiState.update { cur ->
                             val base = cur.copy(
                                 isScanning = false,
                                 scanError = null,
                                 scanErrorType = null,
-                                websiteRecord = outcome.record,
-                                connection = outcome.connection,
-                                models = outcome.models,
+                                websiteRecord = mergedRecord,
+                                connection = mergedConn,
+                                models = mergedModels,
                                 selectedModelId = preservedModel?.id,
                                 selectedModelCategory = "All",
                                 showConnectionSheet = false,
                             )
                             if (preservedModel != null) base.applyModelSelection(preservedModel) else base
                         }
-                        val syncMsg = if (outcome.record.modelCatalogDiff?.hasChanges == true) {
+                        val workflowHint = if (!keepAuthorized && mergedRecord.executionWorkflow?.supportsAuthorizedExecution == true) {
+                            " Official OAuth 2.1 + MCP workflow detected."
+                        } else {
+                            ""
+                        }
+                        val syncMsg = if (mergedRecord.modelCatalogDiff?.hasChanges == true) {
                             " Catalog changes detected."
                         } else {
                             ""
                         }
                         showToast(
-                            "Scanned ${outcome.record.websiteName}: $pages page(s), $modules module(s), ${outcome.models.size} spec model(s).$syncMsg"
+                            "Scanned ${mergedRecord.websiteName}: $pages page(s), $modules module(s), ${mergedModels.size} model(s).$workflowHint$syncMsg"
                         )
                     }
 
@@ -385,11 +443,306 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
         showToast("Updated record for ${updated.username} on ${updated.websiteName}.")
     }
 
+    fun consumeAuthLaunchUrl() {
+        _pendingAuthLaunchUrl.value = null
+    }
+
     /**
-     * Strict No-Browser / No-WebView rule:
-     * Opens the native Lufash AI recreated studio workspace when a website scan exists;
-     * otherwise stays on the native Website Connection screen.
+     * Initiates standards-based OAuth 2.1 + PKCE (S256) authorization for a website's
+     * discovered official MCP execution server. Never collects passwords or raw API keys.
      */
+    fun startAuthorizedSession() {
+        val snap = _uiState.value
+        val record = snap.websiteRecord
+        if (record == null) {
+            showToast("Scan a website first to detect an authorized execution workflow.")
+            return
+        }
+        val workflow = record.executionWorkflow
+        if (workflow == null || !workflow.supportsAuthorizedExecution) {
+            val reason = workflow?.missingRequirement?.ifBlank { null }
+                ?: "No official OAuth 2.1 + MCP execution workflow was detected for ${record.websiteName}. Authenticated browser automation and cookie scraping are not permitted."
+            _uiState.update { it.copy(authStatusMessage = reason, isAuthorizingSession = false) }
+            showToast("No authorized execution workflow available.")
+            return
+        }
+
+        viewModelScope.launch {
+            connectivityMonitor.refreshNow()
+            if (!connectivityMonitor.snapshot.value.hasInternet) {
+                val msg = "No internet connection. Turn on Wi-Fi or mobile data (4G/5G) to authorize."
+                _uiState.update { it.copy(authStatusMessage = msg, isAuthorizingSession = false) }
+                showToast(msg)
+                return@launch
+            }
+            _uiState.update {
+                it.copy(
+                    isAuthorizingSession = true,
+                    authStatusMessage = "Preparing secure OAuth 2.1 + PKCE authorization…",
+                    generationError = null,
+                )
+            }
+            val startResult = McpOAuthClient.beginAuthorization(
+                workflow = workflow,
+                accountIdentity = record.username.ifBlank { snap.websiteUsernameInput },
+            )
+            startResult.onSuccess { start ->
+                val saved = store.savePendingOAuthSession(start.pendingSession)
+                if (!saved) {
+                    val msg = "Could not securely store OAuth PKCE state in Android Keystore."
+                    _uiState.update { it.copy(isAuthorizingSession = false, authStatusMessage = msg) }
+                    showToast(msg)
+                    return@onSuccess
+                }
+                _uiState.update {
+                    it.copy(
+                        isAuthorizingSession = true,
+                        authStatusMessage = "Complete the one-time sign-in approval in your system browser to return to Lufash AI.",
+                    )
+                }
+                _pendingAuthLaunchUrl.value = start.authorizationUrl
+            }.onFailure { err ->
+                val msg = err.message ?: "Could not start OAuth 2.1 authorization."
+                _uiState.update { it.copy(isAuthorizingSession = false, authStatusMessage = msg) }
+                showToast(msg)
+            }
+        }
+    }
+
+    /**
+     * Handles the OAuth 2.1 redirect callback URI (`com.aistudio.lufashai.kxqmzp://oauth/callback`),
+     * verifies CSRF state constant-time, exchanges the PKCE code for tokens, and syncs live MCP models/credits.
+     */
+    fun handleOAuthCallbackUri(uri: Uri) {
+        if (uri.scheme != "com.aistudio.lufashai.kxqmzp" || uri.host != "oauth") return
+
+        val oauthError = uri.getQueryParameter("error")
+        if (!oauthError.isNullOrBlank()) {
+            store.clearPendingOAuthSession()
+            val desc = uri.getQueryParameter("error_description").orEmpty()
+            val msg = if (desc.isNotBlank()) "Authorization declined: $desc" else "Authorization declined: $oauthError"
+            _uiState.update { it.copy(isAuthorizingSession = false, authStatusMessage = msg) }
+            showToast(msg)
+            return
+        }
+
+        val code = uri.getQueryParameter("code").orEmpty()
+        val returnedState = uri.getQueryParameter("state")
+        val pending = store.loadPendingOAuthSession()
+        store.clearPendingOAuthSession()
+
+        if (pending == null) {
+            val msg = "No pending OAuth session found. Please tap Authorize Execution Session again."
+            _uiState.update { it.copy(isAuthorizingSession = false, authStatusMessage = msg) }
+            showToast(msg)
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isAuthorizingSession = true,
+                    authStatusMessage = "Exchanging OAuth 2.1 PKCE code for encrypted session…",
+                )
+            }
+            val tokenRes = McpOAuthClient.exchangeAuthorizationCode(
+                pending = pending,
+                returnedCode = code,
+                returnedState = returnedState,
+            )
+            tokenRes.onSuccess { tokens ->
+                val stored = store.saveAuthorizedSessionCredentials(
+                    accessToken = tokens.accessToken,
+                    refreshToken = tokens.refreshToken,
+                    clientId = pending.clientId,
+                    tokenEndpoint = pending.tokenEndpoint,
+                    resourceUrl = pending.resourceUrl,
+                    expiresInSeconds = tokens.expiresInSeconds,
+                )
+                if (!stored) {
+                    val msg = "Failed to encrypt and save OAuth session credentials."
+                    _uiState.update { it.copy(isAuthorizingSession = false, authStatusMessage = msg) }
+                    showToast(msg)
+                    return@onSuccess
+                }
+                val record = _uiState.value.websiteRecord
+                inspectAndPersistAuthorizedSession(
+                    host = pending.host,
+                    resourceUrl = pending.resourceUrl,
+                    providerName = record?.websiteName ?: pending.host,
+                    accountIdentity = pending.accountIdentity.ifBlank { record?.username.orEmpty() },
+                    accessToken = tokens.accessToken,
+                )
+            }.onFailure { err ->
+                val msg = err.message ?: "OAuth token exchange failed."
+                _uiState.update { it.copy(isAuthorizingSession = false, authStatusMessage = msg) }
+                showToast(msg)
+            }
+        }
+    }
+
+    /**
+     * Refreshes the authorized MCP session's credits/plan info and live video model catalog.
+     */
+    fun refreshAuthorizedSessionAndModels() {
+        val snap = _uiState.value
+        val record = snap.websiteRecord ?: return
+        val session = snap.authorizedSession ?: run {
+            startAuthorizedSession()
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isAuthorizingSession = true,
+                    authStatusMessage = "Syncing credits and live video models from ${record.websiteName}…",
+                )
+            }
+            val token = getValidMcpAccessToken().getOrElse { err ->
+                val msg = err.message ?: "Session expired. Please authorize again."
+                _uiState.update { it.copy(isAuthorizingSession = false, authStatusMessage = msg) }
+                showToast(msg)
+                return@launch
+            }
+            inspectAndPersistAuthorizedSession(
+                host = session.host,
+                resourceUrl = session.resourceUrl,
+                providerName = record.websiteName,
+                accountIdentity = session.accountIdentity.ifBlank { record.username },
+                accessToken = token,
+            )
+        }
+    }
+
+    private suspend fun getValidMcpAccessToken(): Result<String> {
+        val currentToken = store.loadMcpAccessToken()
+            ?: return Result.failure(SecurityException("No authorized session stored. Please authorize first."))
+        val expiresAt = store.loadMcpExpiresAtMillis()
+        if (expiresAt == 0L || System.currentTimeMillis() < expiresAt - 60_000L) {
+            return Result.success(currentToken)
+        }
+        val refreshToken = store.loadMcpRefreshToken()
+            ?: return Result.failure(SecurityException("Authorized session expired. Please re-authorize."))
+        val tokenEndpoint = store.loadMcpTokenEndpoint()
+            ?: return Result.failure(SecurityException("Missing OAuth token endpoint. Please re-authorize."))
+        val clientId = store.loadMcpClientId().orEmpty().ifBlank { "lufash-ai-android" }
+        val resourceUrl = store.loadMcpResourceUrl().orEmpty()
+
+        return McpOAuthClient.refreshAccessToken(
+            tokenEndpoint = tokenEndpoint,
+            clientId = clientId,
+            refreshToken = refreshToken,
+            resourceUrl = resourceUrl,
+        ).map { refreshed ->
+            store.saveAuthorizedSessionCredentials(
+                accessToken = refreshed.accessToken,
+                refreshToken = refreshed.refreshToken ?: refreshToken,
+                clientId = clientId,
+                tokenEndpoint = tokenEndpoint,
+                resourceUrl = resourceUrl,
+                expiresInSeconds = refreshed.expiresInSeconds,
+            )
+            refreshed.accessToken
+        }
+    }
+
+    private suspend fun inspectAndPersistAuthorizedSession(
+        host: String,
+        resourceUrl: String,
+        providerName: String,
+        accountIdentity: String,
+        accessToken: String,
+    ) {
+        val inspection = McpVideoExecutionClient.inspectSessionAndModels(
+            resourceUrl = resourceUrl,
+            host = host,
+            providerName = providerName,
+            accountIdentity = accountIdentity,
+            accessToken = accessToken,
+        )
+        store.saveAuthorizedSessionStatus(inspection.status)
+
+        val currentRecord = _uiState.value.websiteRecord
+        val hasGenTool = inspection.status.toolsDiscovered.any { it.contains("generate_video", ignoreCase = true) }
+        val phase = when {
+            inspection.errorMessage.isNotBlank() -> NativeIntegrationPhase.CONNECTION_FAILED
+            hasGenTool && inspection.models.isNotEmpty() -> NativeIntegrationPhase.NATIVE_INTEGRATION_COMPLETE
+            hasGenTool -> NativeIntegrationPhase.AUTHENTICATION_COMPLETE
+            inspection.models.isNotEmpty() -> NativeIntegrationPhase.MODELS_DISCOVERED
+            else -> NativeIntegrationPhase.PARTIALLY_INTEGRATED
+        }
+        val updatedRecord = currentRecord?.copy(
+            authState = if (inspection.errorMessage.isBlank()) {
+                WebsiteAuthVerificationState.SESSION_AUTHORIZED
+            } else {
+                WebsiteAuthVerificationState.AUTH_EXPIRED
+            },
+            integrationMethod = if (hasGenTool) WebsiteIntegrationMethod.NATIVE_OFFICIAL_API else currentRecord.integrationMethod,
+            integrationPhase = phase,
+            discoveredModelCount = if (inspection.models.isNotEmpty()) inspection.models.size else currentRecord.discoveredModelCount,
+            sessionVerifiedAtMillis = if (inspection.errorMessage.isBlank()) System.currentTimeMillis() else currentRecord.sessionVerifiedAtMillis,
+        )
+        if (updatedRecord != null) {
+            store.saveWebsiteConnectionRecord(updatedRecord)
+        }
+
+        val updatedConnection = ProviderConnection(
+            websiteUrl = updatedRecord?.websiteUrl ?: "https://$host",
+            providerName = providerName,
+            providerType = if (inspection.errorMessage.isBlank() && hasGenTool) {
+                ProviderType.MCP_OAUTH
+            } else {
+                ProviderType.PUBLIC_SCANNER
+            },
+            apiBaseUrl = resourceUrl,
+            health = if (inspection.errorMessage.isBlank()) ConnectionHealth.CONNECTED else ConnectionHealth.ISSUE,
+            authStatus = if (inspection.errorMessage.isBlank()) {
+                "Authorized OAuth 2.1 (MCP)"
+            } else {
+                "Authorization Error"
+            },
+            lastSuccessfulScanMillis = System.currentTimeMillis(),
+            modelCount = inspection.models.size,
+            lastErrorMessage = inspection.errorMessage,
+        )
+        store.saveConnection(updatedConnection)
+
+        val finalModels = if (inspection.models.isNotEmpty()) {
+            store.saveDiscoveredModels(inspection.models)
+            inspection.models
+        } else {
+            _uiState.value.models
+        }
+
+        val preservedModel = finalModels.firstOrNull { it.id == _uiState.value.selectedModelId }
+            ?: finalModels.firstOrNull()
+
+        val statusMsg = when {
+            inspection.errorMessage.isNotBlank() -> inspection.errorMessage
+            inspection.status.limitationMessage.isNotBlank() -> inspection.status.limitationMessage
+            else -> {
+                val creditsLabel = inspection.status.remainingCredits?.let { " · $it credits" }.orEmpty()
+                "Authorized on $providerName (${inspection.status.planName}$creditsLabel): ${finalModels.size} live video model(s) ready."
+            }
+        }
+
+        _uiState.update { cur ->
+            val base = cur.copy(
+                authorizedSession = if (inspection.errorMessage.isBlank()) inspection.status else cur.authorizedSession,
+                websiteRecord = updatedRecord ?: cur.websiteRecord,
+                connection = updatedConnection,
+                models = finalModels,
+                selectedModelId = preservedModel?.id,
+                selectedModelCategory = "All",
+                isAuthorizingSession = false,
+                authStatusMessage = statusMsg,
+                generationError = null,
+            )
+            if (preservedModel != null) base.applyModelSelection(preservedModel) else base
+        }
+        showToast(statusMsg)
+    }
+
     fun openNativeStudioOrConnection() {
         val snap = _uiState.value
         if (snap.websiteRecord != null) {
@@ -423,24 +776,36 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun openReconstructedFeature(entry: FeatureRegistryEntry) {
+        val isAuthorized = _uiState.value.hasAuthorizedExecutionSession
         val isRecreated = entry.classification == FeatureClassification.FULLY_INTEGRATABLE ||
             entry.classification == FeatureClassification.PARTIALLY_SUPPORTED
-        if (isRecreated) {
+        if (isRecreated || isAuthorized) {
             _uiState.update { it.copy(subRoute = FilmStudioSubRoute.WORKSPACE, showConnectionSheet = false) }
-            showToast("Opened ${entry.name} inside Lufash AI (remote execution unavailable).")
+            val note = if (isAuthorized) {
+                "Opened ${entry.name} with authorized execution session."
+            } else {
+                "Opened ${entry.name} inside Lufash AI (authorize session to execute)."
+            }
+            showToast(note)
             return
         }
-        showToast("${entry.name} is unavailable — authorization required without an execution backend.")
+        showToast("${entry.name} requires an authorized execution session.")
     }
 
     fun disconnect() {
         scanJob?.cancel()
+        jobPollers.values.forEach { it.cancel() }
+        jobPollers.clear()
         val currentHost = _uiState.value.websiteRecord?.resolvedUrl
         store.clearWebsiteConnection()
+        _pendingAuthLaunchUrl.value = null
         _uiState.update {
             it.copy(
                 connection = null,
                 websiteRecord = null,
+                authorizedSession = null,
+                isAuthorizingSession = false,
+                authStatusMessage = null,
                 models = emptyList(),
                 selectedModelId = null,
                 selectedModelCategory = "All",
@@ -454,8 +819,8 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                 generationError = null,
             )
         }
-        val label = currentHost?.let { runCatching { Uri.parse(it).host }.getOrNull() } ?: "website"
-        showToast("Removed saved scan profile for $label.")
+        val label = currentHost?.let { runCatching { URI(it).host }.getOrNull() } ?: "website"
+        showToast("Disconnected and cleared saved session for $label.")
     }
 
     fun selectModel(modelId: String) {
@@ -677,57 +1042,395 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
     fun selectOutputFormat(format: String) = _uiState.update { it.copy(selectedOutputFormat = format) }
 
     /**
-     * Strict honesty rule: Never fabricate mock videos or silent API calls.
-     * Modules recreated from public website scans do not have an authorized execution backend.
+     * Submits a real video generation job through the authorized OAuth 2.1 + MCP backend
+     * when connected. Never fabricates mock videos or progress percentages.
      */
     fun generateCinematicVideo() {
         val snap = _uiState.value
         val record = snap.websiteRecord
         if (record == null) {
-            val msg = "Scan a website first to recreate its supported modules inside Lufash AI."
+            val msg = "Scan a website first to detect its workflow and recreate supported modules."
             _uiState.update { it.copy(generationError = msg) }
             showToast(msg)
             return
         }
-        val msg = "Remote video generation is unavailable for ${record.websiteName}. " +
-            "Supported modules are recreated inside Lufash AI's native interface from public scan results only — " +
-            "no authorized execution backend is connected, and Lufash AI never simulates fake generation results."
-        _uiState.update { it.copy(generationError = msg) }
-        showToast("Unavailable: No authorized execution backend connected.")
+        val session = snap.authorizedSession
+        if (!snap.hasAuthorizedExecutionSession || session == null) {
+            val workflow = record.executionWorkflow
+            val msg = if (workflow?.supportsAuthorizedExecution == true) {
+                "Authorize your ${record.websiteName} session via OAuth 2.1 + MCP in Website Connection to execute real video generation (no password or API key required)."
+            } else {
+                workflow?.missingRequirement?.ifBlank { null }
+                    ?: "Remote video generation is unavailable for ${record.websiteName}. No authorized OAuth 2.1 + MCP execution workflow was detected, and automated browser scraping is not permitted."
+            }
+            _uiState.update { it.copy(generationError = msg) }
+            showToast(
+                if (workflow?.supportsAuthorizedExecution == true) "Authorize OAuth 2.1 session first."
+                else "No authorized execution workflow detected."
+            )
+            return
+        }
+        val model = snap.selectedModel
+        if (model == null) {
+            val msg = "No video model is selected. Sync live models from ${record.websiteName} first."
+            _uiState.update { it.copy(generationError = msg) }
+            showToast(msg)
+            return
+        }
+
+        val combinedPrompt = buildList {
+            if (snap.mainPrompt.isNotBlank()) add(snap.mainPrompt.trim())
+            if (snap.sceneDescription.isNotBlank()) add("Scene: ${snap.sceneDescription.trim()}")
+            if (snap.cameraMovement.isNotBlank()) add("Camera: ${snap.cameraMovement.trim()}")
+            if (snap.actionDescription.isNotBlank()) add("Action: ${snap.actionDescription.trim()}")
+        }.joinToString(". ")
+        if (combinedPrompt.isBlank()) {
+            val msg = "Write a video prompt before generating."
+            _uiState.update { it.copy(generationError = msg) }
+            showToast(msg)
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        val localId = "job_$now"
+        val filmJob = FilmStudioJob(
+            localId = localId,
+            providerName = record.websiteName,
+            providerType = ProviderType.MCP_OAUTH,
+            modelId = model.id,
+            modelName = model.name,
+            modeLabel = snap.generationMode,
+            prompt = combinedPrompt,
+            negativePrompt = snap.negativePrompt.trim(),
+            cameraMovement = snap.cameraMovement.trim(),
+            actionDescription = snap.actionDescription.trim(),
+            sceneDescription = snap.sceneDescription.trim(),
+            seed = snap.seedInput.toLongOrNull(),
+            durationSeconds = snap.selectedDuration,
+            resolution = snap.selectedResolution,
+            aspectRatio = snap.selectedAspectRatio,
+            fps = snap.selectedFps,
+            outputFormat = snap.selectedOutputFormat,
+            referenceImageUris = snap.referenceImages.map { it.uriString },
+            firstFrameUri = snap.firstFrame?.uriString,
+            lastFrameUri = snap.lastFrame?.uriString,
+            status = FilmStudioJobStatus.VALIDATING,
+            statusDetail = "Preparing authorized request for ${record.websiteName}…",
+            createdAtMillis = now,
+            updatedAtMillis = now,
+        )
+        val liveJob = LiveProcessingJob(
+            localId = localId,
+            providerName = record.websiteName,
+            providerType = ProviderType.MCP_OAUTH,
+            modelId = model.id,
+            modelName = model.name,
+            prompt = combinedPrompt,
+            stage = LiveGenerationStage.GENERATION_STARTED,
+            stageDetail = "Submitting authorized request to ${record.websiteName}…",
+            startedAtMillis = now,
+            cancelSupported = false,
+            referenceImageUris = filmJob.referenceImageUris,
+            firstFrameUri = filmJob.firstFrameUri,
+            lastFrameUri = filmJob.lastFrameUri,
+        )
+
+        _uiState.update {
+            it.copy(
+                activeJob = filmJob,
+                generationError = null,
+            )
+        }
+        upsertLiveJob(liveJob)
+        persistJobInHistory(filmJob)
+
+        jobPollers[localId]?.cancel()
+        jobPollers[localId] = viewModelScope.launch {
+            try {
+                val accessToken = getValidMcpAccessToken().getOrElse { err ->
+                    markJobFailed(filmJob, liveJob, err.message ?: "Session expired. Please re-authorize.", sessionExpired = true)
+                    return@launch
+                }
+                val submittingLive = liveJob.copy(
+                    stage = LiveGenerationStage.REQUEST_SUBMITTED,
+                    stageDetail = "Sending prompt & settings to ${record.websiteName} MCP server…",
+                )
+                upsertLiveJob(submittingLive)
+
+                val submitRes = McpVideoExecutionClient.submitVideoGeneration(
+                    context = getApplication(),
+                    resourceUrl = session.resourceUrl,
+                    accessToken = accessToken,
+                    model = model,
+                    job = filmJob,
+                ).getOrElse { err ->
+                    val expired = err is SecurityException
+                    markJobFailed(filmJob, submittingLive, err.message ?: "Generation submission failed.", sessionExpired = expired)
+                    return@launch
+                }
+
+                // Server may return the video immediately or return an async task ID for polling
+                if (submitRes.status == FilmStudioJobStatus.COMPLETED && submitRes.videoUrl.isNotBlank()) {
+                    completeJobWithVideo(filmJob.copy(remoteJobId = submitRes.remoteTaskId), submittingLive.copy(remoteJobId = submitRes.remoteTaskId), submitRes.videoUrl)
+                    return@launch
+                }
+
+                val acceptedJob = filmJob.copy(
+                    remoteJobId = submitRes.remoteTaskId,
+                    status = FilmStudioJobStatus.QUEUED,
+                    statusDetail = submitRes.statusDetail,
+                    updatedAtMillis = System.currentTimeMillis(),
+                )
+                val acceptedLive = submittingLive.copy(
+                    remoteJobId = submitRes.remoteTaskId,
+                    stage = LiveGenerationStage.QUEUED,
+                    stageDetail = submitRes.statusDetail.ifBlank { "Accepted by server — waiting in queue…" },
+                    queueEnteredAtMillis = System.currentTimeMillis(),
+                )
+                _uiState.update { cur -> cur.copy(activeJob = if (cur.activeJob?.localId == localId) acceptedJob else cur.activeJob) }
+                persistJobInHistory(acceptedJob)
+                upsertLiveJob(acceptedLive)
+                pollMcpJobLoop(session.resourceUrl, acceptedJob, acceptedLive)
+            } catch (ce: CancellationException) {
+                throw ce
+            } finally {
+                jobPollers.remove(localId)
+            }
+        }
+    }
+
+    private suspend fun pollMcpJobLoop(
+        resourceUrl: String,
+        initialJob: FilmStudioJob,
+        initialLive: LiveProcessingJob,
+    ) {
+        var currentJob = initialJob
+        var currentLive = initialLive
+        var consecutiveNetworkErrors = 0
+        val maxAttempts = 90 // ~6 minutes at 4s intervals
+
+        repeat(maxAttempts) {
+            delay(4000L)
+            val token = getValidMcpAccessToken().getOrElse { err ->
+                markJobFailed(currentJob, currentLive, err.message ?: "Session expired during polling.", sessionExpired = true)
+                return
+            }
+            val pollRes = McpVideoExecutionClient.pollVideoTask(
+                resourceUrl = resourceUrl,
+                accessToken = token,
+                remoteTaskId = currentJob.remoteJobId,
+            )
+            pollRes.onSuccess { poll ->
+                consecutiveNetworkErrors = 0
+                when (poll.status) {
+                    FilmStudioJobStatus.COMPLETED -> {
+                        if (poll.videoUrl.isNotBlank()) {
+                            completeJobWithVideo(currentJob, currentLive, poll.videoUrl)
+                        } else {
+                            markJobFailed(currentJob, currentLive, "Server marked task completed without returning a video URL.")
+                        }
+                        return
+                    }
+                    FilmStudioJobStatus.FAILED -> {
+                        markJobFailed(currentJob, currentLive, poll.errorMessage.ifBlank { poll.statusDetail.ifBlank { "Video generation failed on server." } })
+                        return
+                    }
+                    FilmStudioJobStatus.CANCELLED -> {
+                        val cancelledLive = RealTimeJobTracker.applyConfirmedCancellation(currentLive, detail = poll.statusDetail.ifBlank { "Cancelled on server." })
+                        val cancelledJob = currentJob.copy(status = FilmStudioJobStatus.CANCELLED, statusDetail = cancelledLive.stageDetail, updatedAtMillis = System.currentTimeMillis())
+                        persistJobInHistory(cancelledJob)
+                        upsertLiveJob(cancelledLive)
+                        _uiState.update { cur -> cur.copy(activeJob = if (cur.activeJob?.localId == currentJob.localId) null else cur.activeJob) }
+                        return
+                    }
+                    else -> {
+                        val nextStage = if (poll.status == FilmStudioJobStatus.QUEUED) LiveGenerationStage.QUEUED else LiveGenerationStage.RENDERING
+                        val now = System.currentTimeMillis()
+                        currentJob = currentJob.copy(
+                            status = poll.status,
+                            statusDetail = poll.statusDetail,
+                            providerProgressPercent = poll.reportedProgressPercent,
+                            updatedAtMillis = now,
+                        )
+                        currentLive = currentLive.copy(
+                            stage = nextStage,
+                            stageDetail = poll.statusDetail.ifBlank { nextStage.label },
+                            reportedProgressPercent = poll.reportedProgressPercent,
+                            processingStartedAtMillis = currentLive.processingStartedAtMillis ?: if (nextStage == LiveGenerationStage.RENDERING) now else null,
+                            networkInterrupted = false,
+                        )
+                        persistJobInHistory(currentJob)
+                        upsertLiveJob(currentLive)
+                    }
+                }
+            }.onFailure { err ->
+                if (err is SecurityException) {
+                    markJobFailed(currentJob, currentLive, err.message ?: "Session expired. Please re-authorize.", sessionExpired = true)
+                    return
+                }
+                consecutiveNetworkErrors++
+                currentLive = currentLive.copy(
+                    networkInterrupted = true,
+                    stageDetail = "Network interrupted while polling (${err.message ?: "retrying"}). Tap Resume to reconnect.",
+                )
+                upsertLiveJob(currentLive)
+                if (consecutiveNetworkErrors >= 5) {
+                    return
+                }
+            }
+        }
+        currentLive = currentLive.copy(
+            networkInterrupted = true,
+            stageDetail = "Still processing on server after timeout window. Tap Resume to check live status again.",
+        )
+        upsertLiveJob(currentLive)
+    }
+
+    private fun completeJobWithVideo(
+        job: FilmStudioJob,
+        live: LiveProcessingJob,
+        videoUrl: String,
+    ) {
+        val urlCheck = UrlSecurityValidator.validateHttpsUrl(videoUrl)
+        if (urlCheck is UrlValidationResult.Invalid) {
+            markJobFailed(job, live, "Server returned an invalid or non-HTTPS video URL: ${urlCheck.reason}")
+            return
+        }
+        val now = System.currentTimeMillis()
+        val doneJob = job.copy(
+            status = FilmStudioJobStatus.COMPLETED,
+            statusDetail = "Video ready",
+            videoUrl = videoUrl,
+            providerProgressPercent = 100,
+            updatedAtMillis = now,
+        )
+        val doneLive = live.copy(
+            stage = LiveGenerationStage.COMPLETED,
+            stageDetail = "Video ready — saved to Project History.",
+            videoUrl = videoUrl,
+            reportedProgressPercent = 100,
+            networkInterrupted = false,
+            completedAtMillis = now,
+        )
+        persistJobInHistory(doneJob)
+        upsertLiveJob(doneLive)
+        saveJobToLibrary(doneJob)
+        _uiState.update { cur ->
+            cur.copy(
+                activeJob = if (cur.activeJob?.localId == doneJob.localId) null else cur.activeJob,
+                resultJob = doneJob,
+                subRoute = FilmStudioSubRoute.RESULT,
+            )
+        }
+        showToast("Video generated on ${doneJob.providerName}!")
+    }
+
+    private fun markJobFailed(
+        job: FilmStudioJob,
+        live: LiveProcessingJob,
+        errorMessage: String,
+        sessionExpired: Boolean = false,
+    ) {
+        val now = System.currentTimeMillis()
+        val failedJob = job.copy(
+            status = FilmStudioJobStatus.FAILED,
+            statusDetail = errorMessage,
+            errorMessage = errorMessage,
+            updatedAtMillis = now,
+        )
+        val failedLive = live.copy(
+            stage = LiveGenerationStage.FAILED,
+            stageDetail = errorMessage,
+            errorMessage = errorMessage,
+            sessionExpired = sessionExpired,
+            completedAtMillis = now,
+        )
+        persistJobInHistory(failedJob)
+        upsertLiveJob(failedLive)
+        _uiState.update { cur ->
+            cur.copy(
+                activeJob = if (cur.activeJob?.localId == job.localId) null else cur.activeJob,
+                generationError = errorMessage,
+            )
+        }
+        showToast(errorMessage)
+    }
+
+    private fun persistJobInHistory(job: FilmStudioJob) {
+        _uiState.update { cur ->
+            val next = (listOf(job) + cur.jobsHistory.filterNot { it.localId == job.localId }).take(50)
+            store.saveJobsHistory(next)
+            cur.copy(jobsHistory = next)
+        }
     }
 
     fun cancelLiveJob(localId: String) {
+        jobPollers[localId]?.cancel()
+        jobPollers.remove(localId)
         val current = _uiState.value.liveJobs.firstOrNull { it.localId == localId } ?: return
         if (current.isTerminal || current.cancelRequested) return
         val pendingCancel = RealTimeJobTracker.beginCancelRequest(current)
         val confirmed = if (current.remoteJobId.isBlank()) {
             RealTimeJobTracker.applyConfirmedCancellation(
                 pendingCancel,
-                detail = "Cancelled locally.",
+                detail = "Cancelled locally before submission.",
             )
         } else {
             RealTimeJobTracker.applyCancelUnavailable(
                 pendingCancel,
-                reason = "Remote cancellation unavailable because the legacy backend connection was removed.",
+                reason = "Remote cancellation is not advertised by this MCP server. Status polling stopped locally.",
             )
         }
         upsertLiveJob(confirmed)
         _uiState.update { cur ->
             cur.copy(activeJob = if (cur.activeJob?.localId == localId) null else cur.activeJob)
         }
-        showToast(if (current.remoteJobId.isBlank()) "Job cancelled." else "Remote cancellation unavailable.")
+        showToast(if (current.remoteJobId.isBlank()) "Job cancelled." else "Polling stopped locally.")
     }
 
     fun resumeJobPolling(localId: String) {
-        val live = _uiState.value.liveJobs.firstOrNull { it.localId == localId } ?: return
+        val snap = _uiState.value
+        val live = snap.liveJobs.firstOrNull { it.localId == localId } ?: return
         if (live.isTerminal) return
-        upsertLiveJob(
-            live.copy(
-                networkInterrupted = false,
-                stageDetail = "Status polling unavailable — legacy API integration has been removed.",
+        val session = snap.authorizedSession
+        if (!snap.hasAuthorizedExecutionSession || session == null || live.remoteJobId.isBlank()) {
+            upsertLiveJob(
+                live.copy(
+                    networkInterrupted = false,
+                    stageDetail = "Status polling requires an active authorized session and remote task ID.",
+                )
             )
+            showToast("Authorize your execution session to resume live polling.")
+            return
+        }
+        val historyJob = snap.jobsHistory.firstOrNull { it.localId == localId }
+            ?: FilmStudioJob(
+                localId = live.localId,
+                remoteJobId = live.remoteJobId,
+                providerName = live.providerName,
+                providerType = ProviderType.MCP_OAUTH,
+                modelId = live.modelId,
+                modelName = live.modelName,
+                modeLabel = "LIVE",
+                prompt = live.prompt,
+                status = FilmStudioJobStatus.PROCESSING,
+                createdAtMillis = live.startedAtMillis,
+            )
+        val resumed = live.copy(
+            networkInterrupted = false,
+            stageDetail = "Resuming live status check for task ${live.remoteJobId}…",
         )
-        showToast("Remote polling unavailable without an authorized execution backend.")
+        upsertLiveJob(resumed)
+        jobPollers[localId]?.cancel()
+        jobPollers[localId] = viewModelScope.launch {
+            try {
+                pollMcpJobLoop(session.resourceUrl, historyJob, resumed)
+            } catch (ce: CancellationException) {
+                throw ce
+            } finally {
+                jobPollers.remove(localId)
+            }
+        }
     }
 
     fun dismissLiveJob(localId: String) {

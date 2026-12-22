@@ -109,6 +109,7 @@ object HttpExecutor {
                         conn.getHeaderField("Server")?.let { put("server", it) }
                         conn.getHeaderField("CF-Ray")?.let { put("cf-ray", it) }
                         conn.getHeaderField("WWW-Authenticate")?.let { put("www-authenticate", it) }
+                        conn.getHeaderField("Mcp-Session-Id")?.let { put("mcp-session-id", it) }
                     }
                     return@runCatching HttpResponseData(
                         code = code,
@@ -143,5 +144,56 @@ object HttpExecutor {
             }
         }
         return out.toString(Charsets.UTF_8.name())
+    }
+
+    /**
+     * Standard application/x-www-form-urlencoded POST helper for OAuth 2.1 token exchange/refresh.
+     * Validates HTTPS and public host resolution strictly.
+     */
+    suspend fun postForm(
+        urlString: String,
+        formParams: Map<String, String>,
+    ): Result<HttpResponseData> = withContext(Dispatchers.IO) {
+        runCatching {
+            val validated = UrlSecurityValidator.validateHttpsUrl(urlString)
+            if (validated is UrlValidationResult.Invalid) {
+                throw IllegalArgumentException(validated.reason)
+            }
+            val valid = validated as UrlValidationResult.Valid
+            val hostError = UrlSecurityValidator.verifyPublicHostResolution(valid.host)
+            if (hostError != null) {
+                throw SecurityException(hostError)
+            }
+            val bodyBytes = formParams.entries.joinToString("&") { (k, v) ->
+                "${java.net.URLEncoder.encode(k, "UTF-8")}=${java.net.URLEncoder.encode(v, "UTF-8")}"
+            }.toByteArray(Charsets.UTF_8)
+
+            val conn = (URL(valid.fullUrl).openConnection() as? HttpsURLConnection)
+                ?: throw IllegalArgumentException("OAuth token endpoint must use HTTPS.")
+            try {
+                conn.requestMethod = "POST"
+                conn.instanceFollowRedirects = false
+                conn.connectTimeout = CONNECT_TIMEOUT_MS
+                conn.readTimeout = READ_TIMEOUT_MS
+                conn.doOutput = true
+                conn.setRequestProperty("Accept", "application/json")
+                conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
+                conn.setRequestProperty("User-Agent", "LufashAI/1.0 Android (OAuth 2.1 Client)")
+                conn.setFixedLengthStreamingMode(bodyBytes.size)
+                conn.outputStream.use { it.write(bodyBytes) }
+
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val body = stream?.let { readCapped(it) }.orEmpty()
+                HttpResponseData(
+                    code = code,
+                    body = body,
+                    contentType = conn.contentType.orEmpty(),
+                    finalUrl = valid.fullUrl,
+                )
+            } finally {
+                conn.disconnect()
+            }
+        }
     }
 }
