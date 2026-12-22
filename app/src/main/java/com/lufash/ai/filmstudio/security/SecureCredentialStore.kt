@@ -11,7 +11,9 @@ import com.lufash.ai.filmstudio.model.FilmStudioJob
 import com.lufash.ai.filmstudio.model.FilmStudioModel
 import com.lufash.ai.filmstudio.model.FilmStudioProjectItem
 import com.lufash.ai.filmstudio.model.LiveProcessingJob
+import com.lufash.ai.filmstudio.model.PendingOAuthSession
 import com.lufash.ai.filmstudio.model.ProviderConnection
+import com.lufash.ai.filmstudio.model.VidoGridAccountStatus
 import com.lufash.ai.filmstudio.model.WebsiteConnectionRecord
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -192,10 +194,98 @@ class SecureCredentialStore(context: Context) {
 
     fun loadDraftPrompt(): String = prefs.getString(KEY_DRAFT_PROMPT, "").orEmpty()
 
+    private fun saveEncryptedString(cipherKey: String, ivKey: String, rawValue: String): Boolean {
+        val trimmed = rawValue.trim()
+        if (trimmed.isEmpty()) return false
+        return runCatching {
+            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateAesKey())
+            val iv = cipher.iv
+            val ciphertext = cipher.doFinal(trimmed.toByteArray(Charsets.UTF_8))
+            prefs.edit()
+                .putString(cipherKey, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
+                .putString(ivKey, Base64.encodeToString(iv, Base64.NO_WRAP))
+                .apply()
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun loadEncryptedString(cipherKey: String, ivKey: String): String? {
+        val encodedCipher = prefs.getString(cipherKey, null) ?: return null
+        val encodedIv = prefs.getString(ivKey, null) ?: return null
+        return runCatching {
+            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            val iv = Base64.decode(encodedIv, Base64.NO_WRAP)
+            val ciphertext = Base64.decode(encodedCipher, Base64.NO_WRAP)
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateAesKey(), GCMParameterSpec(128, iv))
+            String(cipher.doFinal(ciphertext), Charsets.UTF_8).takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
+    fun savePendingOAuthSession(session: PendingOAuthSession): Boolean = runCatching {
+        saveEncryptedString(KEY_ENC_OAUTH_PENDING, KEY_ENC_OAUTH_PENDING_IV, json.encodeToString(session))
+    }.getOrDefault(false)
+
+    fun loadPendingOAuthSession(): PendingOAuthSession? {
+        val raw = loadEncryptedString(KEY_ENC_OAUTH_PENDING, KEY_ENC_OAUTH_PENDING_IV) ?: return null
+        return runCatching { json.decodeFromString<PendingOAuthSession>(raw) }.getOrNull()
+    }
+
+    fun clearPendingOAuthSession() {
+        prefs.edit()
+            .remove(KEY_ENC_OAUTH_PENDING)
+            .remove(KEY_ENC_OAUTH_PENDING_IV)
+            .apply()
+    }
+
+    fun saveOAuthSessionCredentials(
+        accessToken: String,
+        refreshToken: String?,
+        clientId: String,
+        tokenEndpoint: String,
+        expiresInSeconds: Long?,
+    ): Boolean {
+        val savedAccess = saveApiKey(accessToken)
+        if (!refreshToken.isNullOrBlank()) {
+            saveEncryptedString(KEY_ENC_REFRESH_TOKEN, KEY_ENC_REFRESH_IV, refreshToken)
+        }
+        val expiresAt = expiresInSeconds?.takeIf { it > 0L }?.let { System.currentTimeMillis() + (it * 1000L) } ?: 0L
+        prefs.edit()
+            .putString(KEY_OAUTH_CLIENT_ID, clientId)
+            .putString(KEY_OAUTH_TOKEN_ENDPOINT, tokenEndpoint)
+            .putLong(KEY_OAUTH_EXPIRES_AT, expiresAt)
+            .apply()
+        return savedAccess
+    }
+
+    fun loadOAuthRefreshToken(): String? = loadEncryptedString(KEY_ENC_REFRESH_TOKEN, KEY_ENC_REFRESH_IV)
+    fun loadOAuthClientId(): String? = prefs.getString(KEY_OAUTH_CLIENT_ID, null)?.takeIf { it.isNotBlank() }
+    fun loadOAuthTokenEndpoint(): String? = prefs.getString(KEY_OAUTH_TOKEN_ENDPOINT, null)?.takeIf { it.isNotBlank() }
+    fun loadOAuthExpiresAtMillis(): Long = prefs.getLong(KEY_OAUTH_EXPIRES_AT, 0L)
+
+    fun saveVidoGridStatus(status: VidoGridAccountStatus) {
+        runCatching {
+            prefs.edit().putString(KEY_VIDOGRID_STATUS, json.encodeToString(status)).apply()
+        }
+    }
+
+    fun loadVidoGridStatus(): VidoGridAccountStatus? {
+        val raw = prefs.getString(KEY_VIDOGRID_STATUS, null) ?: return null
+        return runCatching { json.decodeFromString<VidoGridAccountStatus>(raw) }.getOrNull()
+    }
+
     fun clearConnectionAndSecret() {
         prefs.edit()
             .remove(KEY_ENC_API_KEY)
             .remove(KEY_ENC_API_IV)
+            .remove(KEY_ENC_REFRESH_TOKEN)
+            .remove(KEY_ENC_REFRESH_IV)
+            .remove(KEY_ENC_OAUTH_PENDING)
+            .remove(KEY_ENC_OAUTH_PENDING_IV)
+            .remove(KEY_OAUTH_CLIENT_ID)
+            .remove(KEY_OAUTH_TOKEN_ENDPOINT)
+            .remove(KEY_OAUTH_EXPIRES_AT)
+            .remove(KEY_VIDOGRID_STATUS)
             .remove(KEY_CONNECTION)
             .remove(KEY_WEBSITE_RECORD)
             .remove(KEY_MODELS)
@@ -214,6 +304,14 @@ class SecureCredentialStore(context: Context) {
         const val PREFS_NAME = "lufash_film_studio_store"
         const val KEY_ENC_API_KEY = "enc_provider_api_key"
         const val KEY_ENC_API_IV = "enc_provider_api_iv"
+        const val KEY_ENC_REFRESH_TOKEN = "enc_oauth_refresh_token"
+        const val KEY_ENC_REFRESH_IV = "enc_oauth_refresh_iv"
+        const val KEY_ENC_OAUTH_PENDING = "enc_oauth_pending_session"
+        const val KEY_ENC_OAUTH_PENDING_IV = "enc_oauth_pending_iv"
+        const val KEY_OAUTH_CLIENT_ID = "oauth_client_id"
+        const val KEY_OAUTH_TOKEN_ENDPOINT = "oauth_token_endpoint"
+        const val KEY_OAUTH_EXPIRES_AT = "oauth_expires_at_ms"
+        const val KEY_VIDOGRID_STATUS = "vidogrid_account_status_v1"
         const val KEY_CONNECTION = "connection_meta"
         const val KEY_WEBSITE_RECORD = "website_connection_record_v2"
         const val KEY_DRAFT_REFS = "draft_reference_images_v2"

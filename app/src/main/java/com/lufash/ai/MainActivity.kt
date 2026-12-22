@@ -1,5 +1,7 @@
 package com.lufash.ai
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -119,19 +121,41 @@ object FilmStudioRoute
 object WelcomeLoginRoute
 
 class MainActivity : ComponentActivity() {
+    private val oauthCallbackUri = kotlinx.coroutines.flow.MutableStateFlow<Uri?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleIncomingOAuthIntent(intent)
         enableEdgeToEdge()
         setContent {
             LufashTheme {
-                LufashRootApp()
+                LufashRootApp(
+                    oauthCallbackUriFlow = oauthCallbackUri,
+                    onConsumeOAuthCallback = { oauthCallbackUri.value = null },
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingOAuthIntent(intent)
+    }
+
+    private fun handleIncomingOAuthIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "com.aistudio.lufashai.kxqmzp" && data.host == "oauth") {
+            oauthCallbackUri.value = data
         }
     }
 }
 
 @Composable
-private fun LufashRootApp() {
+private fun LufashRootApp(
+    oauthCallbackUriFlow: kotlinx.coroutines.flow.StateFlow<Uri?>,
+    onConsumeOAuthCallback: () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val localStore = remember(context) { LocalStudioStore(context) }
@@ -166,6 +190,29 @@ private fun LufashRootApp() {
     val state by studioViewModel.uiState.collectAsStateWithLifecycle()
     val filmState by filmViewModel.uiState.collectAsStateWithLifecycle()
     val navController = rememberNavController()
+
+    // Receive OAuth 2.1 PKCE callback URI from system browser (no WebView)
+    val incomingOAuthUri by oauthCallbackUriFlow.collectAsStateWithLifecycle()
+    LaunchedEffect(incomingOAuthUri) {
+        val uri = incomingOAuthUri ?: return@LaunchedEffect
+        filmViewModel.handleOAuthCallbackUri(uri)
+        onConsumeOAuthCallback()
+    }
+
+    // Launch VidoGrid official OAuth consent page strictly in the system browser
+    val pendingAuthUrl by filmViewModel.pendingAuthLaunchUrl.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingAuthUrl) {
+        val url = pendingAuthUrl ?: return@LaunchedEffect
+        filmViewModel.consumeAuthLaunchUrl()
+        runCatching {
+            val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(browserIntent)
+        }.onFailure {
+            filmViewModel.showToast("Could not open browser for VidoGrid OAuth sign-in.")
+        }
+    }
 
     // Keep session persistently synced with official Firebase Auth state across restarts
     DisposableEffect(Unit) {

@@ -25,7 +25,14 @@ import com.lufash.ai.filmstudio.model.LiveGenerationStage
 import com.lufash.ai.filmstudio.model.LiveJobResourceInfo
 import com.lufash.ai.filmstudio.model.LiveProcessingJob
 import com.lufash.ai.filmstudio.model.LiveScanState
+import com.lufash.ai.filmstudio.model.NativeIntegrationPhase
+import com.lufash.ai.filmstudio.model.ProviderConnection
+import com.lufash.ai.filmstudio.model.ProviderType
+import com.lufash.ai.filmstudio.model.VidoGridAccountStatus
 import com.lufash.ai.filmstudio.model.WebsiteAuthVerificationState
+import com.lufash.ai.filmstudio.model.WebsiteCompatibilityReport
+import com.lufash.ai.filmstudio.model.WebsiteConnectionRecord
+import com.lufash.ai.filmstudio.model.WebsiteIntegrationMethod
 import com.lufash.ai.filmstudio.model.WebsiteScanErrorType
 import com.lufash.ai.filmstudio.model.defaultScanStages
 import com.lufash.ai.filmstudio.network.CancelJobOutcome
@@ -34,6 +41,8 @@ import com.lufash.ai.filmstudio.network.RealTimeJobTracker
 import com.lufash.ai.filmstudio.network.ScanOutcome
 import com.lufash.ai.filmstudio.network.UrlSecurityValidator
 import com.lufash.ai.filmstudio.network.UrlValidationResult
+import com.lufash.ai.filmstudio.network.VidoGridOAuthClient
+import com.lufash.ai.filmstudio.network.WebsiteHtmlAnalyzer
 import com.lufash.ai.filmstudio.network.WebsiteScanner
 import com.lufash.ai.filmstudio.security.SecureCredentialStore
 import com.lufash.ai.network.ConnectivitySnapshot
@@ -66,6 +75,9 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
 
     private val _liveTickMillis = MutableStateFlow(System.currentTimeMillis())
     val liveTickMillis: StateFlow<Long> = _liveTickMillis.asStateFlow()
+
+    private val _pendingAuthLaunchUrl = MutableStateFlow<String?>(null)
+    val pendingAuthLaunchUrl: StateFlow<String?> = _pendingAuthLaunchUrl.asStateFlow()
 
     val connectivitySnapshot: StateFlow<ConnectivitySnapshot> = connectivityMonitor.snapshot
 
@@ -136,6 +148,8 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                 liveJobs = savedLiveJobs,
                 projectLibrary = library,
                 downloadHistory = downloads,
+                vidoGridStatus = store.loadVidoGridStatus(),
+                vidoGridAccountInput = store.loadVidoGridStatus()?.accountIdentity.orEmpty(),
             )
             if (firstModel != null) base.applyModelSelection(firstModel) else base
         }
@@ -185,6 +199,324 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
 
     fun selectModelCategory(category: String) {
         _uiState.update { it.copy(selectedModelCategory = category) }
+    }
+
+    fun updateVidoGridAccountInput(value: String) {
+        _uiState.update { it.copy(vidoGridAccountInput = value, oauthStatusMessage = null, scanError = null) }
+    }
+
+    fun consumeAuthLaunchUrl() {
+        _pendingAuthLaunchUrl.value = null
+    }
+
+    /**
+     * Initiates VidoGrid's official OAuth 2.1 + PKCE + Dynamic Client Registration flow
+     * against https://vidogrid.net/mcp via the Android system browser (NO WebView, NO password entry).
+     */
+    fun startVidoGridOAuth(accountIdentityOverride: String? = null) {
+        val identity = (accountIdentityOverride ?: _uiState.value.vidoGridAccountInput).trim()
+        if (identity.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    oauthStatusMessage = "Enter your VidoGrid username or email address first.",
+                    scanError = "Enter your VidoGrid username or email address first.",
+                )
+            }
+            return
+        }
+        if (_uiState.value.isAuthorizingOAuth) return
+
+        viewModelScope.launch {
+            connectivityMonitor.refreshNow()
+            if (!connectivityMonitor.snapshot.value.hasInternet) {
+                val msg = "No internet connection. Turn on Wi-Fi or mobile data (4G/5G) to authorize VidoGrid."
+                _uiState.update { it.copy(oauthStatusMessage = msg, scanError = msg, scanErrorType = WebsiteScanErrorType.NO_INTERNET) }
+                showToast(msg)
+                return@launch
+            }
+            _uiState.update {
+                it.copy(
+                    vidoGridAccountInput = identity,
+                    isAuthorizingOAuth = true,
+                    oauthStatusMessage = "Discovering VidoGrid official OAuth 2.1 metadata…",
+                    scanError = null,
+                    scanErrorType = null,
+                )
+            }
+            val startResult = VidoGridOAuthClient.beginAuthorization(accountIdentity = identity)
+            startResult.onSuccess { authStart ->
+                val saved = store.savePendingOAuthSession(authStart.pendingSession)
+                if (!saved) {
+                    val err = "Could not securely store OAuth PKCE session in Android Keystore."
+                    _uiState.update { it.copy(isAuthorizingOAuth = false, oauthStatusMessage = err, scanError = err) }
+                    return@onSuccess
+                }
+                _uiState.update {
+                    it.copy(
+                        isAuthorizingOAuth = true,
+                        oauthStatusMessage = "Opening VidoGrid official sign-in & consent page in your browser…",
+                    )
+                }
+                _pendingAuthLaunchUrl.value = authStart.authorizationUrl
+            }.onFailure { err ->
+                val msg = err.message ?: "Failed to start VidoGrid OAuth authorization."
+                _uiState.update {
+                    it.copy(
+                        isAuthorizingOAuth = false,
+                        oauthStatusMessage = msg,
+                        scanError = msg,
+                        scanErrorType = WebsiteScanErrorType.WEBSITE_UNAVAILABLE,
+                    )
+                }
+                showToast(msg)
+            }
+        }
+    }
+
+    /**
+     * Handles the OAuth 2.1 redirect callback URI (`com.aistudio.lufashai.kxqmzp://oauth/callback`).
+     * Verifies CSRF state, exchanges code with PKCE verifier, stores tokens encrypted in Keystore,
+     * and checks real VidoGrid plan credits + permitted models via official MCP tools.
+     */
+    fun handleOAuthCallbackUri(uri: Uri) {
+        if (uri.scheme != "com.aistudio.lufashai.kxqmzp" || uri.host != "oauth") return
+
+        val errorParam = uri.getQueryParameter("error")
+        if (!errorParam.isNullOrBlank()) {
+            store.clearPendingOAuthSession()
+            val desc = uri.getQueryParameter("error_description").orEmpty()
+            val msg = "VidoGrid authorization cancelled or denied: $errorParam${if (desc.isNotBlank()) " — $desc" else ""}"
+            _uiState.update { it.copy(isAuthorizingOAuth = false, oauthStatusMessage = msg, scanError = msg) }
+            showToast(msg)
+            return
+        }
+
+        val code = uri.getQueryParameter("code").orEmpty()
+        val returnedState = uri.getQueryParameter("state")
+        val pending = store.loadPendingOAuthSession()
+        if (pending == null) {
+            val msg = "No active VidoGrid OAuth session found. Please tap Connect VidoGrid Account again."
+            _uiState.update { it.copy(isAuthorizingOAuth = false, oauthStatusMessage = msg, scanError = msg) }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isAuthorizingOAuth = true,
+                    oauthStatusMessage = "Exchanging OAuth 2.1 authorization code securely…",
+                    scanError = null,
+                )
+            }
+            val tokenRes = VidoGridOAuthClient.exchangeAuthorizationCode(
+                pending = pending,
+                returnedCode = code,
+                returnedState = returnedState,
+            )
+            store.clearPendingOAuthSession()
+
+            val tokens = tokenRes.getOrElse { err ->
+                val msg = err.message ?: "VidoGrid OAuth token exchange failed."
+                _uiState.update {
+                    it.copy(
+                        isAuthorizingOAuth = false,
+                        oauthStatusMessage = msg,
+                        scanError = msg,
+                        scanErrorType = WebsiteScanErrorType.AUTH_EXPIRED,
+                    )
+                }
+                showToast(msg)
+                return@launch
+            }
+
+            store.saveOAuthSessionCredentials(
+                accessToken = tokens.accessToken,
+                refreshToken = tokens.refreshToken,
+                clientId = pending.clientId,
+                tokenEndpoint = pending.tokenEndpoint,
+                expiresInSeconds = tokens.expiresInSeconds,
+            )
+
+            _uiState.update {
+                it.copy(
+                    hasStoredApiToken = true,
+                    oauthStatusMessage = "Authorized! Checking VidoGrid plan credits & available models…",
+                )
+            }
+            inspectAndPersistVidoGrid(
+                accountIdentity = pending.accountIdentity,
+                accessToken = tokens.accessToken,
+            )
+        }
+    }
+
+    fun refreshVidoGridAccountAndModels() {
+        val currentIdentity = _uiState.value.vidoGridStatus?.accountIdentity
+            ?: _uiState.value.websiteRecord?.username
+            ?: _uiState.value.vidoGridAccountInput
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isAuthorizingOAuth = true,
+                    oauthStatusMessage = "Checking VidoGrid credits & syncing permitted models…",
+                    scanError = null,
+                )
+            }
+            val freshToken = getValidVidoGridAccessToken()
+            if (freshToken.isNullOrBlank()) {
+                val msg = "VidoGrid session expired. Please reconnect your VidoGrid account."
+                _uiState.update { it.copy(isAuthorizingOAuth = false, oauthStatusMessage = msg, scanError = msg) }
+                showToast(msg)
+                return@launch
+            }
+            inspectAndPersistVidoGrid(
+                accountIdentity = currentIdentity,
+                accessToken = freshToken,
+            )
+        }
+    }
+
+    private suspend fun getValidVidoGridAccessToken(): String? {
+        val current = store.loadApiKey() ?: return null
+        val expiresAt = store.loadOAuthExpiresAtMillis()
+        val needsRefresh = expiresAt > 0L && System.currentTimeMillis() >= (expiresAt - 60_000L)
+        if (!needsRefresh) return current
+
+        val refresh = store.loadOAuthRefreshToken() ?: return current
+        val clientId = store.loadOAuthClientId() ?: return current
+        val tokenEndpoint = store.loadOAuthTokenEndpoint() ?: return current
+        val refreshed = VidoGridOAuthClient.refreshAccessToken(
+            tokenEndpoint = tokenEndpoint,
+            clientId = clientId,
+            refreshToken = refresh,
+        ).getOrNull() ?: return null
+
+        store.saveOAuthSessionCredentials(
+            accessToken = refreshed.accessToken,
+            refreshToken = refreshed.refreshToken ?: refresh,
+            clientId = clientId,
+            tokenEndpoint = tokenEndpoint,
+            expiresInSeconds = refreshed.expiresInSeconds,
+        )
+        return refreshed.accessToken
+    }
+
+    private suspend fun inspectAndPersistVidoGrid(
+        accountIdentity: String,
+        accessToken: String,
+    ) {
+        val previousModels = _uiState.value.models
+        val previousRecord = _uiState.value.websiteRecord
+        val inspection = ProviderAdapterFactory.vidoGridAdapter.inspectAccountAndDiscoverModels(
+            accountIdentity = accountIdentity,
+            apiBaseUrl = VidoGridOAuthClient.MCP_RESOURCE_URL,
+            accessToken = accessToken,
+        )
+        val now = System.currentTimeMillis()
+        val diff = WebsiteHtmlAnalyzer.computeModelCatalogDiff(
+            previousModels = previousModels,
+            currentModels = inspection.models,
+            comparedAgainstMillis = previousRecord?.lastScanMillis ?: now,
+        )
+        val phase = when {
+            inspection.status.freeApiAccessSupported == true && inspection.models.isNotEmpty() ->
+                NativeIntegrationPhase.NATIVE_INTEGRATION_COMPLETE
+            inspection.models.isNotEmpty() ->
+                NativeIntegrationPhase.PARTIALLY_INTEGRATED
+            inspection.status.freeApiAccessSupported == false ->
+                NativeIntegrationPhase.API_INTEGRATION_REQUIRED
+            else ->
+                NativeIntegrationPhase.PARTIALLY_INTEGRATED
+        }
+        val authState = if (inspection.status.freeApiAccessSupported == true && inspection.models.isNotEmpty()) {
+            WebsiteAuthVerificationState.SESSION_AUTHORIZED
+        } else {
+            WebsiteAuthVerificationState.PUBLIC_SCAN_ONLY
+        }
+        val summary = buildString {
+            append("Connected to VidoGrid via official OAuth 2.1 + MCP. ")
+            append("Plan: ${inspection.status.planName}. ")
+            inspection.status.remainingCredits?.let { append("Credits: $it. ") }
+            append("${inspection.models.size} video model(s) discovered. ")
+            if (inspection.status.limitationMessage.isNotBlank()) {
+                append(inspection.status.limitationMessage)
+            }
+        }.trim()
+
+        val report = WebsiteCompatibilityReport(
+            websiteUrl = "https://vidogrid.net",
+            resolvedUrl = VidoGridOAuthClient.MCP_RESOURCE_URL,
+            host = "vidogrid.net",
+            websiteName = "VidoGrid",
+            websiteDescription = "Official VidoGrid MCP Server (OAuth 2.1 + PKCE)",
+            httpStatusCode = 200,
+            publicScanAllowed = true,
+            embedsInWebViewAllowed = false,
+            authRequired = true,
+            integrationMethod = WebsiteIntegrationMethod.NATIVE_OFFICIAL_API,
+            authVerificationState = authState,
+            documentationUrls = listOf("https://vidogrid.net/mcp"),
+            scanTimestampMillis = now,
+            scanSummary = summary,
+        )
+        val record = WebsiteConnectionRecord(
+            websiteUrl = "https://vidogrid.net",
+            resolvedUrl = VidoGridOAuthClient.MCP_RESOURCE_URL,
+            host = "vidogrid.net",
+            websiteName = "VidoGrid",
+            username = accountIdentity, // Exact case preserved — never converted into an API key
+            integrationMethod = WebsiteIntegrationMethod.NATIVE_OFFICIAL_API,
+            authState = authState,
+            lastScanMillis = now,
+            latestReport = report,
+            previousReport = previousRecord?.latestReport,
+            integrationPhase = phase,
+            modelCatalogDiff = diff,
+            discoveredModelCount = inspection.models.size,
+        )
+        val conn = ProviderConnection(
+            websiteUrl = "https://vidogrid.net",
+            providerName = "VidoGrid",
+            providerType = ProviderType.VIDOGRID_MCP,
+            apiBaseUrl = VidoGridOAuthClient.MCP_RESOURCE_URL,
+            health = if (inspection.models.isNotEmpty()) ConnectionHealth.CONNECTED else ConnectionHealth.ISSUE,
+            authStatus = "${inspection.status.planName} (OAuth 2.1)",
+            lastSuccessfulScanMillis = now,
+            modelCount = inspection.models.size,
+            lastErrorMessage = inspection.status.limitationMessage,
+            apiKeyHint = "OAuth 2.1 Token",
+        )
+
+        store.saveVidoGridStatus(inspection.status)
+        store.saveWebsiteConnectionRecord(record)
+        store.saveConnection(conn)
+        store.saveDiscoveredModels(inspection.models)
+
+        _uiState.update { cur ->
+            val keptModel = inspection.models.firstOrNull { it.id == cur.selectedModelId }
+                ?: inspection.models.firstOrNull()
+            val updated = cur.copy(
+                isAuthorizingOAuth = false,
+                oauthStatusMessage = summary,
+                vidoGridStatus = inspection.status,
+                connection = conn,
+                websiteRecord = record,
+                websiteUrlInput = "https://vidogrid.net",
+                websiteUsernameInput = accountIdentity,
+                models = inspection.models,
+                selectedModelCategory = "All",
+                hasStoredApiToken = true,
+                scanError = if (inspection.models.isEmpty()) inspection.status.limitationMessage else null,
+            )
+            if (keptModel != null) updated.applyModelSelection(keptModel) else updated.copy(selectedModelId = null)
+        }
+        showToast(
+            if (inspection.models.isNotEmpty()) {
+                "VidoGrid connected! ${inspection.models.size} model(s) loaded."
+            } else {
+                inspection.status.limitationMessage.ifBlank { "VidoGrid connected with account limitations." }
+            }
+        )
     }
 
     fun toggleConnectionSheet(show: Boolean) {
@@ -364,6 +696,12 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun rescanWebsite() {
+        val conn = _uiState.value.connection
+        if (conn?.providerType == ProviderType.VIDOGRID_MCP) {
+            _uiState.update { it.copy(showConnectionSheet = false) }
+            refreshVidoGridAccountAndModels()
+            return
+        }
         val record = _uiState.value.websiteRecord ?: return
         _uiState.update {
             it.copy(
@@ -486,6 +824,9 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                 showConnectionSheet = false,
                 subRoute = FilmStudioSubRoute.CONNECTION,
                 activeJob = null,
+                vidoGridStatus = null,
+                isAuthorizingOAuth = false,
+                oauthStatusMessage = null,
             )
         }
         val label = currentHost?.let { runCatching { Uri.parse(it).host }.getOrNull() } ?: "website"
@@ -823,10 +1164,15 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                 )
                 upsertLiveJob(live)
 
+                val effectiveToken = if (conn.providerType == ProviderType.VIDOGRID_MCP) {
+                    getValidVidoGridAccessToken() ?: apiKey
+                } else {
+                    apiKey
+                }
                 val submitResult = adapter.submitJob(
                     context = getApplication(),
                     apiBaseUrl = conn.apiBaseUrl,
-                    apiKey = apiKey,
+                    apiKey = effectiveToken,
                     model = model,
                     job = initialJob,
                 )
@@ -904,7 +1250,12 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                 val latestLive = _uiState.value.liveJobs.firstOrNull { it.localId == localId } ?: return@launch
                 if (latestLive.isTerminal || latestLive.cancelRequested) return@launch
 
-                val poll = adapter.pollStatus(conn.apiBaseUrl, apiKey, latestLive.remoteJobId)
+                val pollToken = if (conn.providerType == ProviderType.VIDOGRID_MCP) {
+                    getValidVidoGridAccessToken() ?: apiKey
+                } else {
+                    apiKey
+                }
+                val poll = adapter.pollStatus(conn.apiBaseUrl, pollToken, latestLive.remoteJobId)
                     .getOrElse { err ->
                         val msg = err.message ?: "Network interruption while checking status."
                         val isAuthErr = msg.contains("HTTP 401") || msg.contains("HTTP 403")

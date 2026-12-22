@@ -371,6 +371,19 @@ fun MainPlatformSelector(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    val vg = filmState.vidoGridStatus
+                                    if (vg != null && record.host.contains("vidogrid", ignoreCase = true)) {
+                                        Text(
+                                            text = buildString {
+                                                append("Plan: ${vg.planName}")
+                                                vg.remainingCredits?.let { append(" · $it credits") }
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (vg.freeApiAccessSupported == false) LufashColors.StatusWarning else LufashColors.AccentCyan,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                                 val phaseTone = when (record.integrationPhase) {
                                     NativeIntegrationPhase.NATIVE_INTEGRATION_COMPLETE,
@@ -611,6 +624,18 @@ fun MainPlatformSelector(
                                     Text("Scanning Website…")
                                 } else {
                                     Text("CONNECT & SCAN WEBSITE")
+                                }
+                            }
+                            if (onOpenWebsiteConnectionScreen != null) {
+                                GlassGradientButton(
+                                    onClick = onOpenWebsiteConnectionScreen,
+                                    variant = GlassButtonVariant.Subtle,
+                                    fullWidth = true,
+                                    minHeight = 48.dp,
+                                    modifier = Modifier.testTag("inline_vidogrid_oauth_shortcut"),
+                                ) {
+                                    Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Text("Connect VidoGrid Account (Free OAuth)")
                                 }
                             }
                         }

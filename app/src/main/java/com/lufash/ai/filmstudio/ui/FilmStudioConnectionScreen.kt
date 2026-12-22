@@ -248,6 +248,184 @@ fun FilmStudioConnectionScreen(
                     }
                 }
 
+                // Dedicated VidoGrid Official Free-Account OAuth 2.1 + MCP Card
+                GlassCard(
+                    variant = when (state.vidoGridStatus?.freeApiAccessSupported) {
+                        true -> GlassCardVariant.Active
+                        false -> GlassCardVariant.Warning
+                        null -> GlassCardVariant.Default
+                    },
+                    contentPadding = PaddingValues(18.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Connect VidoGrid Account",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = LufashColors.InkPrimary,
+                            )
+                            Text(
+                                text = "Official OAuth 2.1 + PKCE · Free & Paid Accounts",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LufashColors.AccentCyan,
+                            )
+                        }
+                        val vg = state.vidoGridStatus
+                        if (vg != null) {
+                            StatusBadge(
+                                text = when (vg.freeApiAccessSupported) {
+                                    true -> "AUTHORIZED"
+                                    false -> "RESTRICTED"
+                                    null -> "CHECKED"
+                                },
+                                tone = when (vg.freeApiAccessSupported) {
+                                    true -> BadgeTone.Success
+                                    false -> BadgeTone.Warning
+                                    null -> BadgeTone.Info
+                                },
+                                showDot = true,
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Sign in with your VidoGrid username or email via VidoGrid's official OAuth 2.1 consent page in your system browser. No password or paid API key is required to connect — Lufash AI checks your real plan, credits, and permitted models directly.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LufashColors.InkSecondary,
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = state.vidoGridAccountInput,
+                        onValueChange = { viewModel.updateVidoGridAccountInput(it) },
+                        label = { Text("VidoGrid Username or Email") },
+                        placeholder = { Text("you@example.com or username") },
+                        leadingIcon = {
+                            Icon(Icons.Filled.AccountCircle, contentDescription = null, tint = LufashColors.AccentPinkSoft)
+                        },
+                        trailingIcon = {
+                            if (state.vidoGridAccountInput.isNotEmpty()) {
+                                IconButton(onClick = { viewModel.updateVidoGridAccountInput("") }) {
+                                    Icon(Icons.Filled.Clear, contentDescription = "Clear VidoGrid account", tint = LufashColors.InkSecondary)
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        enabled = !state.isAuthorizingOAuth,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Email,
+                            capitalization = KeyboardCapitalization.None,
+                            autoCorrectEnabled = false,
+                        ),
+                        supportingText = {
+                            Text(
+                                text = "Used as login_hint only — never converted into an API key.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LufashColors.InkMuted,
+                            )
+                        },
+                        colors = textFieldColors,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("vidogrid_account_input"),
+                    )
+
+                    val vgStatus = state.vidoGridStatus
+                    if (vgStatus != null) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(LufashColors.GlassCool.copy(alpha = 0.72f))
+                                .border(1.dp, LufashColors.AccentBorderIndigo, RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "Account: ${vgStatus.accountIdentity.ifBlank { "Authorized VidoGrid User" }}",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = LufashColors.InkPrimary,
+                            )
+                            Text(
+                                text = buildString {
+                                    append("Plan: ${vgStatus.planName}")
+                                    vgStatus.remainingCredits?.let { append(" · Credits: $it") }
+                                    if (vgStatus.resolutionLimit.isNotBlank()) append(" · Max: ${vgStatus.resolutionLimit}")
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LufashColors.InkSecondary,
+                            )
+                            Text(
+                                text = "Auth Method: ${vgStatus.authMethod} · Tools: ${vgStatus.toolsDiscovered.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LufashColors.InkMuted,
+                            )
+                            if (vgStatus.limitationMessage.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = vgStatus.limitationMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = LufashColors.StatusWarning,
+                                )
+                            }
+                        }
+                    }
+
+                    if (!state.oauthStatusMessage.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = state.oauthStatusMessage,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LufashColors.InkSecondary,
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        GlassGradientButton(
+                            onClick = { viewModel.startVidoGridOAuth() },
+                            enabled = !state.isAuthorizingOAuth,
+                            minHeight = 48.dp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("vidogrid_connect_oauth_button"),
+                        ) {
+                            if (state.isAuthorizingOAuth) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    color = LufashColors.GlassWhite,
+                                    strokeWidth = 2.dp,
+                                )
+                                Text("Authorizing…")
+                            } else {
+                                Icon(Icons.Filled.VerifiedUser, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Text(if (vgStatus != null) "Reconnect VidoGrid" else "Connect VidoGrid")
+                            }
+                        }
+                        if (vgStatus != null) {
+                            GlassGradientButton(
+                                onClick = { viewModel.refreshVidoGridAccountAndModels() },
+                                enabled = !state.isAuthorizingOAuth,
+                                variant = GlassButtonVariant.Subtle,
+                                minHeight = 48.dp,
+                                modifier = Modifier.testTag("vidogrid_refresh_button"),
+                            ) {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Text("Sync")
+                            }
+                        }
+                    }
+                }
+
                 // Connection Form Card — EXACT REQUIRED ORDER
                 GlassCard(variant = GlassCardVariant.Active, contentPadding = PaddingValues(18.dp)) {
                     Text(

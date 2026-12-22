@@ -23,8 +23,35 @@ enum class ProviderType(val label: String) {
     RUNWAY("Runway Official API"),
     LUMA("Luma Dream Machine API"),
     OPENAI_COMPAT("Official REST / OpenAPI Video"),
+    VIDOGRID_MCP("VidoGrid Official OAuth / MCP"),
     UNSUPPORTED("Unsupported Provider"),
 }
+
+@Serializable
+data class VidoGridAccountStatus(
+    val accountIdentity: String = "",
+    val authMethod: String = "OAuth 2.1 + PKCE (MCP)",
+    val planName: String = "Unknown",
+    val remainingCredits: Int? = null,
+    val resolutionLimit: String = "",
+    val freeApiAccessSupported: Boolean? = null,
+    val limitationMessage: String = "",
+    val toolsDiscovered: List<String> = emptyList(),
+    val rawSummary: String = "",
+    val checkedAtMillis: Long = 0L,
+)
+
+@Serializable
+data class PendingOAuthSession(
+    val state: String,
+    val codeVerifier: String,
+    val clientId: String,
+    val tokenEndpoint: String,
+    val resourceUrl: String,
+    val redirectUri: String,
+    val accountIdentity: String,
+    val createdAtMillis: Long,
+)
 
 @Serializable
 data class ScanStageState(
@@ -222,6 +249,10 @@ data class FilmStudioUiState(
     val statusToast: String? = null,
     val liveScan: LiveScanState = LiveScanState(),
     val liveJobs: List<LiveProcessingJob> = emptyList(),
+    val vidoGridAccountInput: String = "",
+    val vidoGridStatus: VidoGridAccountStatus? = null,
+    val isAuthorizingOAuth: Boolean = false,
+    val oauthStatusMessage: String? = null,
 ) {
     val selectedModel: FilmStudioModel?
         get() = models.firstOrNull { it.id == selectedModelId } ?: models.firstOrNull()

@@ -162,10 +162,14 @@ private suspend fun encodeUriAsDataUrl(context: Context, uriString: String): Res
     }
 
 object ProviderAdapterFactory {
+    val vidoGridAdapter: VidoGridMcpAdapter by lazy { VidoGridMcpAdapter() }
+
     fun resolveProviderType(websiteUrl: String, proxyUrl: String): ProviderType {
         if (proxyUrl.isNotBlank()) return ProviderType.CUSTOM_PROXY
         val lower = websiteUrl.lowercase(Locale.US)
         return when {
+            lower.contains("vidogrid.net") || lower.contains("vidogrid.ai") || lower.contains("vidogrid.org") ->
+                ProviderType.VIDOGRID_MCP
             lower.contains("runwayml.com") || lower.contains("runway") -> ProviderType.RUNWAY
             lower.contains("lumalabs.ai") || lower.contains("luma") -> ProviderType.LUMA
             else -> ProviderType.OPENAI_COMPAT
@@ -176,6 +180,7 @@ object ProviderAdapterFactory {
         ProviderType.CUSTOM_PROXY -> CustomProxyAdapter()
         ProviderType.RUNWAY -> RunwayApiAdapter()
         ProviderType.LUMA -> LumaApiAdapter()
+        ProviderType.VIDOGRID_MCP -> vidoGridAdapter
         ProviderType.OPENAI_COMPAT, ProviderType.UNSUPPORTED -> OpenApiGenericVideoAdapter()
     }
 }
