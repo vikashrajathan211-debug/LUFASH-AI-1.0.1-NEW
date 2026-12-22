@@ -106,7 +106,7 @@ jobs:
           print(f"Verified app/google-services.json contains {expected}.")
           PY
 
-      - name: Restore debug keystore
+      - name: Restore or generate standard debug keystore
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
@@ -118,9 +118,54 @@ jobs:
           elif [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
             echo "Restored debug.keystore from debug.keystore.base64."
+          elif [ -f "$HOME/.android/debug.keystore" ]; then
+            cp "$HOME/.android/debug.keystore" debug.keystore
+            echo "::warning::Copied standard Android debug keystore from \$HOME/.android/debug.keystore. For Google Sign-In, register its SHA-1 in Firebase Console or add the DEBUG_KEYSTORE_BASE64 secret."
           else
-            echo "::error::Missing debug.keystore, DEBUG_KEYSTORE_BASE64 secret, and debug.keystore.base64."
-            exit 1
+            echo "::warning::No debug.keystore, DEBUG_KEYSTORE_BASE64 secret, or debug.keystore.base64 found. Generating a standard Android debug keystore so the Debug APK build can complete."
+            python3 - <<'PY'
+          import re, subprocess, sys
+          with open("app/build.gradle.kts", "r", encoding="utf-8") as f:
+              gradle_text = f.read()
+          start_m = re.search(r'create\("debugConfig"\)\s*\{', gradle_text)
+          if not start_m:
+              print("::error::Could not locate debugConfig signing block in app/build.gradle.kts")
+              sys.exit(1)
+          pos = start_m.end()
+          depth = 1
+          while pos < len(gradle_text) and depth > 0:
+              if gradle_text[pos] == "{":
+                  depth += 1
+              elif gradle_text[pos] == "}":
+                  depth -= 1
+              pos += 1
+          block = gradle_text[start_m.end():pos - 1]
+          def extract(key):
+              m = re.search(rf'{key}\s*=\s*"([^"]+)"', block)
+              return m.group(1) if m else ""
+          store_pass = extract("storePassword")
+          key_alias = extract("keyAlias")
+          key_pass = extract("keyPassword")
+          if not (store_pass and key_alias and key_pass):
+              print("::error::debugConfig in app/build.gradle.kts is missing storePassword, keyAlias, or keyPassword.")
+              sys.exit(1)
+          res = subprocess.run([
+              "keytool", "-genkeypair", "-v",
+              "-storetype", "PKCS12",
+              "-keystore", "debug.keystore",
+              "-alias", key_alias,
+              "-keyalg", "RSA",
+              "-keysize", "2048",
+              "-validity", "10000",
+              "-dname", "CN=Android Debug,O=Android,C=US",
+              "-storepass", store_pass,
+              "-keypass", key_pass,
+          ], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+          if res.returncode != 0:
+              print(f"::error::Failed to generate standard debug keystore: {res.stderr.strip()}")
+              sys.exit(res.returncode)
+          print("Generated standard Android debug keystore at debug.keystore.")
+          PY
           fi
 
       - name: Build Debug APK and run unit tests
@@ -135,20 +180,27 @@ jobs:
           test -s "$APK"
           test -f "$META"
           python3 - <<'PY'
-          import json, os, sys
+          import json, os, re, sys
+          with open("app/build.gradle.kts", "r", encoding="utf-8") as f:
+              gradle = f.read()
+          m = re.search(r'applicationId\s*=\s*"([^"]+)"', gradle)
+          gradle_app_id = m.group(1) if m else ""
           expected = os.environ["EXPECTED_APPLICATION_ID"]
+          if gradle_app_id != expected:
+              print(f"::error::Workflow EXPECTED_APPLICATION_ID ({expected}) does not match app/build.gradle.kts ({gradle_app_id})")
+              sys.exit(1)
           with open("app/build/outputs/apk/debug/output-metadata.json", "r", encoding="utf-8") as f:
               meta = json.load(f)
           actual = meta.get("applicationId", "")
-          if actual != expected:
-              print(f"::error::Unexpected applicationId: {actual} (expected {expected})")
+          if actual != gradle_app_id:
+              print(f"::error::Unexpected applicationId: {actual} (expected {gradle_app_id})")
               sys.exit(1)
           elements = meta.get("elements", [{}])
           print(f"Verified APK applicationId={actual}, versionName={elements[0].get('versionName')}, versionCode={elements[0].get('versionCode')}")
           PY
           APKSIGNER="$ANDROID_SDK_ROOT/build-tools/${BUILD_TOOLS_VERSION}/apksigner"
           test -x "$APKSIGNER"
-          "$APKSIGNER" verify --verbose "$APK"
+          "$APKSIGNER" verify --print-certs "$APK"
           ls -lh "$APK"
           sha256sum "$APK"
 
