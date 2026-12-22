@@ -26,8 +26,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.MovieCreation
@@ -266,8 +266,10 @@ fun ConnectionManagementModal(
     onDismiss: () -> Unit,
     onReconnect: () -> Unit,
     onChangeWebsite: () -> Unit,
-    onUpdateApiKey: () -> Unit,
     onDisconnect: () -> Unit,
+    connectedUsername: String = "",
+    integrationMode: String = "",
+    onOpenWebsite: (() -> Unit)? = null,
 ) {
     val health = connection?.health ?: ConnectionHealth.DISCONNECTED
     val badgeTone = when (health) {
@@ -277,8 +279,8 @@ fun ConnectionManagementModal(
     }
 
     GlassModal(
-        title = "Provider Connection",
-        subtitle = "Keystore-encrypted session (AES-256-GCM)",
+        title = "Website Connection",
+        subtitle = "Authorized online account session",
         onDismiss = onDismiss,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -288,7 +290,7 @@ fun ConnectionManagementModal(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = connection?.providerName ?: "No Provider Connected",
+                    text = connection?.providerName ?: "No Website Connected",
                     style = MaterialTheme.typography.titleSmall,
                     color = LufashColors.InkPrimary,
                 )
@@ -306,11 +308,10 @@ fun ConnectionManagementModal(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     InfoKV("Website URL", connection.websiteUrl)
-                    if (connection.proxyUrl.isNotBlank()) InfoKV("Proxy URL", connection.proxyUrl)
+                    if (connectedUsername.isNotBlank()) InfoKV("Username", connectedUsername)
                     InfoKV("Auth Status", connection.authStatus)
-                    InfoKV("API Key", connection.apiKeyHint.ifBlank { "Stored in Keystore" })
+                    if (integrationMode.isNotBlank()) InfoKV("Integration", integrationMode)
                     InfoKV("Last Scan", formatFilmTimestamp(connection.lastSuccessfulScanMillis))
-                    InfoKV("Models Found", "${connection.modelCount} authorized")
                 }
                 if (connection.lastErrorMessage.isNotBlank()) {
                     Text(
@@ -339,17 +340,19 @@ fun ConnectionManagementModal(
                         .testTag("conn_reconnect_button"),
                 ) {
                     Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text("Reconnect", maxLines = 1)
+                    Text("Scan Again", maxLines = 1)
                 }
-                GlassGradientButton(
-                    onClick = onUpdateApiKey,
-                    variant = GlassButtonVariant.Subtle,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("conn_update_key_button"),
-                ) {
-                    Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text("Update Key", maxLines = 1)
+                if (onOpenWebsite != null) {
+                    GlassGradientButton(
+                        onClick = onOpenWebsite,
+                        variant = GlassButtonVariant.Subtle,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("conn_open_website_button"),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text("Open Site", maxLines = 1)
+                    }
                 }
             }
 
@@ -365,7 +368,7 @@ fun ConnectionManagementModal(
                         .testTag("conn_change_site_button"),
                 ) {
                     Icon(Icons.Filled.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text("Change Site", maxLines = 1)
+                    Text("Manage", maxLines = 1)
                 }
                 GlassGradientButton(
                     onClick = onDisconnect,

@@ -18,18 +18,16 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Language
@@ -38,11 +36,8 @@ import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Smartphone
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -61,22 +56,22 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.lufash.ai.filmstudio.model.ConnectionHealth
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lufash.ai.filmstudio.model.FilmStudioUiState
 import com.lufash.ai.filmstudio.model.ScanStageStatus
 import com.lufash.ai.filmstudio.viewmodel.FilmStudioViewModel
 import com.lufash.ai.model.DeviceCompatibilityReport
+import com.lufash.ai.network.OnlineConnectionState
 import com.lufash.ai.ui.theme.LufashColors
 
 enum class MainPlatformOption(val title: String, val subtitle: String, val icon: ImageVector) {
     SERVER(
         title = "Lufash Server Version",
-        subtitle = "Cloud/server API engine (requires hosted backend)",
+        subtitle = "Cloud/server AI engine (internet-connected)",
         icon = Icons.Filled.Dns,
     ),
     MOBILE(
@@ -86,14 +81,15 @@ enum class MainPlatformOption(val title: String, val subtitle: String, val icon:
     ),
     CONNECT_WEBSITE(
         title = "Connect Website",
-        subtitle = "Connect your own official video API provider",
+        subtitle = "Link your existing website account (no API key)",
         icon = Icons.Filled.Language,
     ),
 }
 
 /**
  * Compact expandable Model Selector with animated arrow dropdown containing all three
- * platform options plus an inline Connect Website panel.
+ * platform options plus an inline Website Link + Username connection panel.
+ * Manual API key entry has been removed in favor of secure website account sessions.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -107,14 +103,31 @@ fun MainPlatformSelector(
     onOpenManageConnection: () -> Unit,
     onRequestDisconnect: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenWebsiteConnectionScreen: (() -> Unit)? = null,
+    onOpenConnectedWebsite: (() -> Unit)? = null,
 ) {
     val bubble = LocalBubbleFeedback.current
+    val onlineState by filmViewModel.onlineConnectionState.collectAsStateWithLifecycle()
+    val connectivity by filmViewModel.connectivitySnapshot.collectAsStateWithLifecycle()
     var expanded by remember { mutableStateOf(false) }
-    var showApiKey by remember { mutableStateOf(false) }
     val arrowRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = tween(durationMillis = 220),
         label = "platform_arrow_rotation",
+    )
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = LufashColors.InkPrimary,
+        unfocusedTextColor = LufashColors.InkPrimary,
+        focusedLabelColor = LufashColors.AccentPinkSoft,
+        unfocusedLabelColor = LufashColors.InkMuted,
+        focusedPlaceholderColor = LufashColors.InkMuted,
+        unfocusedPlaceholderColor = LufashColors.InkMuted,
+        cursorColor = LufashColors.AccentPink,
+        focusedBorderColor = LufashColors.AccentPink,
+        unfocusedBorderColor = LufashColors.AccentBorderIndigo,
+        focusedContainerColor = LufashColors.GlassCool.copy(alpha = 0.72f),
+        unfocusedContainerColor = LufashColors.GlassPearl.copy(alpha = 0.62f),
     )
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -157,9 +170,11 @@ fun MainPlatformSelector(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "MODEL SELECTOR",
+                        text = "MODEL SELECTOR · ${connectivity.transportLabel.uppercase()}",
                         style = MaterialTheme.typography.labelSmall,
                         color = LufashColors.InkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = selectedPlatform.title,
@@ -169,15 +184,22 @@ fun MainPlatformSelector(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                val badgeText = when (selectedPlatform) {
-                    MainPlatformOption.SERVER -> "NO SERVER"
-                    MainPlatformOption.MOBILE -> if (deviceReport?.vulkanSupported == true) "CHECKED" else "LOCAL"
-                    MainPlatformOption.CONNECT_WEBSITE -> if (filmState.connection?.health == ConnectionHealth.CONNECTED) "CONNECTED" else "SETUP"
+                val badgeText = when {
+                    !connectivity.hasInternet -> "NO INTERNET"
+                    selectedPlatform == MainPlatformOption.CONNECT_WEBSITE -> when {
+                        filmState.isAccountVerified -> "VERIFIED"
+                        filmState.websiteRecord != null -> "SCANNED"
+                        else -> "CONNECT"
+                    }
+                    selectedPlatform == MainPlatformOption.MOBILE -> if (deviceReport?.vulkanSupported == true) "CHECKED" else "ONLINE"
+                    else -> "SERVER N/A"
                 }
-                val badgeTone = when (selectedPlatform) {
-                    MainPlatformOption.CONNECT_WEBSITE -> if (filmState.connection?.health == ConnectionHealth.CONNECTED) BadgeTone.Success else BadgeTone.Warning
-                    MainPlatformOption.MOBILE -> BadgeTone.Info
-                    MainPlatformOption.SERVER -> BadgeTone.Warning
+                val badgeTone = when {
+                    !connectivity.hasInternet -> BadgeTone.Error
+                    selectedPlatform == MainPlatformOption.CONNECT_WEBSITE && filmState.isAccountVerified -> BadgeTone.Success
+                    selectedPlatform == MainPlatformOption.CONNECT_WEBSITE && filmState.websiteRecord != null -> BadgeTone.Info
+                    selectedPlatform == MainPlatformOption.MOBILE -> BadgeTone.Info
+                    else -> BadgeTone.Warning
                 }
                 StatusBadge(text = badgeText, tone = badgeTone)
                 Icon(
@@ -274,7 +296,11 @@ fun MainPlatformSelector(
                     contentPadding = PaddingValues(12.dp),
                 ) {
                     Text(
-                        text = "Lufash Server backend is not connected in this standalone Android build. Switch to Connect Website to use an official provider API, or inspect your device in Mobile Version.",
+                        text = if (connectivity.hasInternet) {
+                            "Internet is connected (${connectivity.transportLabel}). ${OnlineConnectionState.SERVER_UNAVAILABLE.label} — use Connect Website to link your existing online AI account."
+                        } else {
+                            "${OnlineConnectionState.INTERNET_UNAVAILABLE.label} — turn on Wi-Fi or mobile data (4G/5G)."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = LufashColors.StatusWarning,
                     )
@@ -299,7 +325,7 @@ fun MainPlatformSelector(
                                 color = LufashColors.InkPrimary,
                             )
                             Text(
-                                text = "Local device only — never silently switches to cloud. Neural video runtime is not bundled yet.",
+                                text = "Network: ${onlineState.label} (${connectivity.transportLabel}). On-device check does not mean offline.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = LufashColors.InkSecondary,
                             )
@@ -318,14 +344,13 @@ fun MainPlatformSelector(
             }
 
             MainPlatformOption.CONNECT_WEBSITE -> {
-                val conn = filmState.connection
-                val isConnected = conn != null && conn.health == ConnectionHealth.CONNECTED
+                val record = filmState.websiteRecord
                 GlassCard(
-                    variant = if (isConnected) GlassCardVariant.Active else GlassCardVariant.Default,
+                    variant = if (record?.isAccountVerified == true) GlassCardVariant.Active else GlassCardVariant.Default,
                     cornerRadius = 18.dp,
                     contentPadding = PaddingValues(14.dp),
                 ) {
-                    if (isConnected) {
+                    if (record != null) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -334,55 +359,56 @@ fun MainPlatformSelector(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = conn.providerName,
+                                        text = record.websiteName,
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                         color = LufashColors.InkPrimary,
                                     )
                                     Text(
-                                        text = "${conn.websiteUrl} · ${filmState.models.size} model(s)",
+                                        text = "@${record.username} · ${record.latestReport.host}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = LufashColors.InkMuted,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                StatusBadge(text = "CONNECTED", tone = BadgeTone.Success, showDot = true)
-                            }
-                            if (filmState.models.isNotEmpty()) {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    filmState.models.forEach { m ->
-                                        GlassChipPill(
-                                            label = "${m.name} (${m.version})",
-                                            active = m.id == filmState.selectedModel?.id,
-                                            onClick = { filmViewModel.selectModel(m.id) },
-                                        )
-                                    }
-                                }
+                                StatusBadge(
+                                    text = if (record.isAccountVerified) "VERIFIED" else "SIGN-IN NEEDED",
+                                    tone = if (record.isAccountVerified) BadgeTone.Success else BadgeTone.Warning,
+                                    showDot = true,
+                                )
                             }
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
+                                if (onOpenConnectedWebsite != null) {
+                                    GlassGradientButton(
+                                        onClick = onOpenConnectedWebsite,
+                                        minHeight = 48.dp,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.testTag("inline_open_website_button"),
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Text("Open Website")
+                                    }
+                                }
                                 GlassGradientButton(
-                                    onClick = { filmViewModel.reconnectSavedConnection() },
+                                    onClick = { filmViewModel.rescanWebsite() },
                                     variant = GlassButtonVariant.Subtle,
                                     minHeight = 48.dp,
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                 ) {
                                     Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Text("Refresh Models")
+                                    Text("Rescan")
                                 }
                                 GlassGradientButton(
-                                    onClick = onOpenManageConnection,
+                                    onClick = { onOpenWebsiteConnectionScreen?.invoke() ?: onOpenManageConnection() },
                                     variant = GlassButtonVariant.Subtle,
                                     minHeight = 48.dp,
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                 ) {
                                     Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Text("Manage")
+                                    Text("Report")
                                 }
                                 GlassGradientButton(
                                     onClick = onRequestDisconnect,
@@ -398,75 +424,46 @@ fun MainPlatformSelector(
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
-                                text = "Connect Official Provider API",
+                                text = "Connect Website Account",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 color = LufashColors.InkPrimary,
                             )
                             OutlinedTextField(
                                 value = filmState.websiteUrlInput,
                                 onValueChange = { filmViewModel.updateWebsiteUrl(it) },
-                                label = { Text("Website URL") },
-                                placeholder = { Text("https://api.provider.com") },
+                                label = { Text("Website Link") },
+                                placeholder = { Text("Paste Your Website URL or Share Link") },
                                 singleLine = true,
                                 enabled = !filmState.isScanning,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = LufashColors.InkPrimary,
-                                    unfocusedTextColor = LufashColors.InkPrimary,
-                                    focusedLabelColor = LufashColors.AccentPinkSoft,
-                                    unfocusedLabelColor = LufashColors.InkMuted,
-                                    focusedPlaceholderColor = LufashColors.InkMuted,
-                                    unfocusedPlaceholderColor = LufashColors.InkMuted,
-                                    cursorColor = LufashColors.AccentPink,
-                                    focusedBorderColor = LufashColors.AccentPink,
-                                    unfocusedBorderColor = LufashColors.AccentBorderIndigo,
-                                    focusedContainerColor = LufashColors.GlassCool.copy(alpha = 0.72f),
-                                    unfocusedContainerColor = LufashColors.GlassPearl.copy(alpha = 0.62f),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Uri,
+                                    capitalization = KeyboardCapitalization.None,
+                                    autoCorrectEnabled = false,
                                 ),
+                                colors = fieldColors,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("inline_website_url_input"),
                             )
                             OutlinedTextField(
-                                value = filmState.apiKeyInput,
-                                onValueChange = { filmViewModel.updateApiKey(it) },
-                                label = { Text("Official API Key") },
+                                value = filmState.websiteUsernameInput,
+                                onValueChange = { filmViewModel.updateWebsiteUsername(it) },
+                                label = { Text("Website Username") },
+                                placeholder = { Text("Enter Your Existing Website Username") },
                                 singleLine = true,
                                 enabled = !filmState.isScanning,
-                                visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (filmState.apiKeyInput.isNotEmpty()) {
-                                            IconButton(onClick = { filmViewModel.clearApiKey() }) {
-                                                Icon(Icons.Filled.Clear, contentDescription = "Clear key", tint = LufashColors.InkSecondary)
-                                            }
-                                        }
-                                        IconButton(onClick = { showApiKey = !showApiKey }) {
-                                            Icon(
-                                                imageVector = if (showApiKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                                contentDescription = if (showApiKey) "Hide key" else "Show key",
-                                                tint = LufashColors.InkSecondary,
-                                            )
-                                        }
-                                    }
-                                },
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = LufashColors.InkPrimary,
-                                    unfocusedTextColor = LufashColors.InkPrimary,
-                                    focusedLabelColor = LufashColors.AccentPinkSoft,
-                                    unfocusedLabelColor = LufashColors.InkMuted,
-                                    cursorColor = LufashColors.AccentPink,
-                                    focusedBorderColor = LufashColors.AccentPink,
-                                    unfocusedBorderColor = LufashColors.AccentBorderIndigo,
-                                    focusedContainerColor = LufashColors.GlassCool.copy(alpha = 0.72f),
-                                    unfocusedContainerColor = LufashColors.GlassPearl.copy(alpha = 0.62f),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Text,
+                                    capitalization = KeyboardCapitalization.None,
+                                    autoCorrectEnabled = false,
                                 ),
+                                colors = fieldColors,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("inline_api_key_input"),
+                                    .testTag("inline_website_username_input"),
                             )
                             Text(
-                                text = "API key is encrypted in Android Keystore (AES-256-GCM) and never logged.",
+                                text = "No API key required. Exact username case is preserved; sign in directly on the website when prompted.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = LufashColors.InkMuted,
                             )
@@ -487,9 +484,18 @@ fun MainPlatformSelector(
                                 )
                             }
                             GlassGradientButton(
-                                onClick = { filmViewModel.connectAndScan() },
+                                onClick = {
+                                    if (onOpenWebsiteConnectionScreen != null &&
+                                        (filmState.websiteUrlInput.isBlank() || filmState.websiteUsernameInput.isBlank())
+                                    ) {
+                                        onOpenWebsiteConnectionScreen()
+                                    } else {
+                                        filmViewModel.connectAndScan()
+                                    }
+                                },
                                 enabled = !filmState.isScanning,
                                 fullWidth = true,
+                                minHeight = 48.dp,
                                 modifier = Modifier.testTag("inline_connect_scan_button"),
                             ) {
                                 if (filmState.isScanning) {
@@ -498,9 +504,9 @@ fun MainPlatformSelector(
                                         color = LufashColors.GlassWhite,
                                         strokeWidth = 2.dp,
                                     )
-                                    Text("Scanning API…")
+                                    Text("Scanning Website…")
                                 } else {
-                                    Text("Connect & Scan")
+                                    Text("CONNECT & SCAN WEBSITE")
                                 }
                             }
                         }

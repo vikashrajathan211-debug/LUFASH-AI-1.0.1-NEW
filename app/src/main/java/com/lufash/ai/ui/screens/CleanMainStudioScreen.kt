@@ -86,6 +86,7 @@ import com.lufash.ai.data.LocalStudioStore
 import com.lufash.ai.filmstudio.model.ConnectionHealth
 import com.lufash.ai.filmstudio.model.FilmStudioSubRoute
 import com.lufash.ai.filmstudio.ui.ConnectionManagementModal
+import com.lufash.ai.filmstudio.ui.LiveProcessingPanel
 import com.lufash.ai.filmstudio.viewmodel.FilmStudioViewModel
 import com.lufash.ai.ui.components.AccountCornerMenuButton
 import com.lufash.ai.ui.components.BadgeTone
@@ -138,10 +139,14 @@ fun CleanMainStudioScreen(
     onOpenFilmStudioConnection: () -> Unit,
     onOpenFilmStudioLibrary: () -> Unit,
     onOpenFilmStudioResult: () -> Unit,
+    onOpenConnectedWebsite: () -> Unit = onOpenFilmStudioConnection,
 ) {
     val bubble = LocalBubbleFeedback.current
     val filmState by filmViewModel.uiState.collectAsStateWithLifecycle()
     val studioState by studioViewModel.uiState.collectAsStateWithLifecycle()
+    val onlineState by filmViewModel.onlineConnectionState.collectAsStateWithLifecycle()
+    val connectivity by filmViewModel.connectivitySnapshot.collectAsStateWithLifecycle()
+    val liveTickMillis by filmViewModel.liveTickMillis.collectAsStateWithLifecycle()
 
     val connected = filmState.connection != null && filmState.connection?.health == ConnectionHealth.CONNECTED
     val selectedModel = filmState.selectedModel
@@ -195,14 +200,37 @@ fun CleanMainStudioScreen(
     val activeCamera = CinemaGearCatalog.CAMERAS.firstOrNull { it.id == selectedCameraId } ?: CinemaGearCatalog.CAMERAS.first()
     val activeLens = CinemaGearCatalog.LENSES.firstOrNull { it.id == selectedLensId } ?: CinemaGearCatalog.LENSES.first()
 
-    val maxRefImages = if (isUsingConnectedProvider) selectedModel?.maxReferenceImages ?: 0 else 1
+    val maxRefImages = if (isUsingConnectedProvider) selectedModel?.maxReferenceImages?.takeIf { it > 0 } else null
+    var pendingReplaceImageId by remember { mutableStateOf<String?>(null) }
+
     val pickMultiRef = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia(maxItems = maxRefImages.coerceIn(2, 10))
+        ActivityResultContracts.PickMultipleVisualMedia(maxItems = maxRefImages?.coerceIn(2, 10) ?: 10)
     ) { uris ->
         if (uris.isNotEmpty()) filmViewModel.addReferenceImages(uris)
     }
     val pickSingleRef = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) filmViewModel.addReferenceImages(listOf(uri))
+        if (uri != null) {
+            val replaceId = pendingReplaceImageId
+            pendingReplaceImageId = null
+            if (replaceId != null) {
+                filmViewModel.replaceReferenceImage(replaceId, uri)
+            } else {
+                filmViewModel.addReferenceImages(listOf(uri))
+            }
+        } else {
+            pendingReplaceImageId = null
+        }
+    }
+    val pickMultipleFiles = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) filmViewModel.addReferenceImages(uris)
+    }
+    val pickFirstFrame = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) filmViewModel.setFirstFrame(uri)
+    }
+    val pickLastFrame = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) filmViewModel.setLastFrame(uri)
     }
 
     val isGenerating = filmState.activeJob != null
@@ -249,30 +277,31 @@ fun CleanMainStudioScreen(
             ) {
                 Icon(Icons.Filled.Collections, contentDescription = null, modifier = Modifier.size(18.dp))
             }
-            val connHealth = when (selectedPlatform) {
-                MainPlatformOption.CONNECT_WEBSITE -> filmState.connection?.health ?: ConnectionHealth.DISCONNECTED
-                MainPlatformOption.SERVER -> if (localStore.isServerDisconnectedByUser()) ConnectionHealth.DISCONNECTED else ConnectionHealth.ISSUE
-                MainPlatformOption.MOBILE -> ConnectionHealth.CONNECTED
+            val connHealth = when {
+                !connectivity.hasInternet -> ConnectionHealth.DISCONNECTED
+                selectedPlatform == MainPlatformOption.CONNECT_WEBSITE -> when {
+                    filmState.isAccountVerified -> ConnectionHealth.CONNECTED
+                    filmState.websiteRecord != null -> ConnectionHealth.ISSUE
+                    else -> ConnectionHealth.DISCONNECTED
+                }
+                selectedPlatform == MainPlatformOption.SERVER -> ConnectionHealth.ISSUE
+                else -> ConnectionHealth.CONNECTED
             }
             val connProviderName = when (selectedPlatform) {
-                MainPlatformOption.CONNECT_WEBSITE -> filmState.connection?.providerName ?: "No Provider Connected"
+                MainPlatformOption.CONNECT_WEBSITE -> filmState.websiteRecord?.websiteName ?: "Website Connection Required"
                 MainPlatformOption.SERVER -> localStore.getServerConfigLabel()
-                MainPlatformOption.MOBILE -> "On-Device Mobile Check"
+                MainPlatformOption.MOBILE -> "Mobile Check (${connectivity.transportLabel})"
             }
-            val connStatusLabel = when (selectedPlatform) {
-                MainPlatformOption.CONNECT_WEBSITE -> filmState.connection?.health?.name ?: "DISCONNECTED"
-                MainPlatformOption.SERVER -> if (localStore.isServerDisconnectedByUser()) "DISCONNECTED" else "OFFLINE"
-                MainPlatformOption.MOBILE -> "LOCAL READY"
-            }
+            val connStatusLabel = onlineState.label
             ConnectionCornerMenuButton(
                 health = connHealth,
                 providerName = connProviderName,
                 statusLabel = connStatusLabel,
-                canRefresh = filmState.connection != null,
-                canDisconnect = (selectedPlatform == MainPlatformOption.CONNECT_WEBSITE && filmState.connection != null) ||
+                canRefresh = filmState.websiteRecord != null,
+                canDisconnect = (selectedPlatform == MainPlatformOption.CONNECT_WEBSITE && filmState.websiteRecord != null) ||
                     (selectedPlatform == MainPlatformOption.SERVER && !localStore.isServerDisconnectedByUser()),
                 onManageConnection = {
-                    if (filmState.connection == null) {
+                    if (filmState.websiteRecord == null) {
                         selectedPlatform = MainPlatformOption.CONNECT_WEBSITE
                         localStore.setSelectedPlatformName(MainPlatformOption.CONNECT_WEBSITE.name)
                         onOpenFilmStudioConnection()
@@ -280,7 +309,7 @@ fun CleanMainStudioScreen(
                         filmViewModel.toggleConnectionSheet(true)
                     }
                 },
-                onRefreshModels = { filmViewModel.reconnectSavedConnection() },
+                onRefreshModels = { filmViewModel.rescanWebsite() },
                 onRequestDisconnect = { showDisconnectConfirm = true },
             )
         }
@@ -313,6 +342,8 @@ fun CleanMainStudioScreen(
                     onOpenDeviceCompatibility = onOpenDeviceCompatibility,
                     onOpenManageConnection = { filmViewModel.toggleConnectionSheet(true) },
                     onRequestDisconnect = { showDisconnectConfirm = true },
+                    onOpenWebsiteConnectionScreen = onOpenFilmStudioConnection,
+                    onOpenConnectedWebsite = onOpenConnectedWebsite,
                 )
 
                 // 3. GENERATION MODE (Text to Video / Omni Reference)
@@ -477,15 +508,41 @@ fun CleanMainStudioScreen(
                     enter = fadeIn() + expandVertically(),
                     exit = fadeOut() + shrinkVertically(),
                 ) {
+                    val showFirstSlot = !isUsingConnectedProvider || selectedModel?.supportsFirstFrame != false
+                    val showLastSlot = !isUsingConnectedProvider || selectedModel?.supportsLastFrame != false
                     OmniBubbleUploadFrame(
                         images = filmState.referenceImages,
-                        maxImages = if (isUsingConnectedProvider) selectedModel?.maxReferenceImages else 1,
-                        isModelConnected = isUsingConnectedProvider,
+                        maxImages = maxRefImages,
+                        isModelConnected = filmState.websiteRecord != null,
                         onPickImages = {
                             val req = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            if (maxRefImages > 1) pickMultiRef.launch(req) else pickSingleRef.launch(req)
+                            if (maxRefImages == 1) pickSingleRef.launch(req) else pickMultiRef.launch(req)
                         },
+                        onPickFiles = {
+                            pickMultipleFiles.launch(arrayOf("image/jpeg", "image/png", "image/webp"))
+                        },
+                        onReplaceImage = { targetId ->
+                            pendingReplaceImageId = targetId
+                            pickSingleRef.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        onMoveImage = { idx, delta -> filmViewModel.moveReferenceImage(idx, delta) },
                         onRemoveImage = { filmViewModel.removeReferenceImage(it) },
+                        firstFrame = filmState.firstFrame,
+                        lastFrame = filmState.lastFrame,
+                        showFirstFrameSlot = showFirstSlot,
+                        showLastFrameSlot = showLastSlot,
+                        onPickFirstFrame = {
+                            pickFirstFrame.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        onClearFirstFrame = { filmViewModel.clearFirstFrame() },
+                        onPickLastFrame = {
+                            pickLastFrame.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        onClearLastFrame = { filmViewModel.clearLastFrame() },
+                        isImporting = filmState.isImportingImages,
+                        importProgress = filmState.imageImportProgress,
+                        importError = filmState.imageImportError,
+                        onDismissError = { filmViewModel.dismissImageImportError() },
                     )
                 }
 
@@ -630,14 +687,17 @@ fun CleanMainStudioScreen(
                                 bubble?.playSound(BubbleSoundKind.PRIMARY)
                                 when (selectedPlatform) {
                                     MainPlatformOption.SERVER -> {
-                                        filmViewModel.showToast("Lufash Server backend is not configured in this standalone Android build. Select Connect Website to use a real provider API.")
+                                        filmViewModel.showToast(
+                                            if (connectivity.hasInternet) "Server unavailable. Select Connect Website to use your existing online AI account."
+                                            else "Internet unavailable. Turn on Wi-Fi or mobile data (4G/5G)."
+                                        )
                                     }
                                     MainPlatformOption.MOBILE -> {
                                         studioViewModel.startLocalPreflightPipeline()
                                     }
                                     MainPlatformOption.CONNECT_WEBSITE -> {
-                                        if (!connected) {
-                                            filmViewModel.showToast("Connect an official video API first to generate real videos.")
+                                        if (filmState.websiteRecord == null) {
+                                            filmViewModel.showToast("Website connection required. Enter your website link & username.")
                                             onOpenFilmStudioConnection()
                                             return@clickable
                                         }
@@ -645,6 +705,9 @@ fun CleanMainStudioScreen(
                                             "Shot direction: ${activeCamera.brand} ${activeCamera.model} with ${activeLens.brand} ${activeLens.model} lens look"
                                         )
                                         filmViewModel.generateCinematicVideo()
+                                        if (filmState.selectedModel == null) {
+                                            onOpenConnectedWebsite()
+                                        }
                                     }
                                 }
                             },
@@ -687,6 +750,18 @@ fun CleanMainStudioScreen(
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
+                LiveProcessingPanel(
+                    jobs = filmState.liveJobs,
+                    liveTickMillis = liveTickMillis,
+                    onCancelJob = { filmViewModel.cancelLiveJob(it) },
+                    onResumePolling = { filmViewModel.resumeJobPolling(it) },
+                    onOpenCompleted = {
+                        filmViewModel.openCompletedLiveJob(it)
+                        onOpenFilmStudioResult()
+                    },
+                    onDismissJob = { filmViewModel.dismissLiveJob(it) },
+                )
+                Spacer(modifier = Modifier.height(8.dp))
             }
         }
     }
@@ -694,16 +769,20 @@ fun CleanMainStudioScreen(
     if (filmState.showConnectionSheet) {
         ConnectionManagementModal(
             connection = filmState.connection,
+            connectedUsername = filmState.websiteRecord?.username.orEmpty(),
+            integrationMode = filmState.websiteRecord?.integrationMethod?.label.orEmpty(),
             onDismiss = { filmViewModel.toggleConnectionSheet(false) },
             onReconnect = {
-                filmViewModel.reconnectSavedConnection()
+                filmViewModel.rescanWebsite()
                 onOpenFilmStudioConnection()
             },
+            onOpenWebsite = if (filmState.websiteRecord != null) {
+                {
+                    filmViewModel.openConnectedWebsite()
+                    onOpenConnectedWebsite()
+                }
+            } else null,
             onChangeWebsite = {
-                filmViewModel.openChangeWebsite()
-                onOpenFilmStudioConnection()
-            },
-            onUpdateApiKey = {
                 filmViewModel.openChangeWebsite()
                 onOpenFilmStudioConnection()
             },
@@ -715,12 +794,12 @@ fun CleanMainStudioScreen(
     }
 
     if (showDisconnectConfirm) {
-        val isServerTarget = selectedPlatform == MainPlatformOption.SERVER && filmState.connection == null
-        val targetName = if (isServerTarget) "Lufash Server Version" else (filmState.connection?.providerName ?: "Provider")
+        val isServerTarget = selectedPlatform == MainPlatformOption.SERVER && filmState.websiteRecord == null
+        val targetName = if (isServerTarget) "Lufash Server Version" else (filmState.websiteRecord?.websiteName ?: "Connected Website")
         val detail = if (isServerTarget) {
             "This marks the saved Lufash Server configuration as disconnected on this device until you reconnect."
         } else {
-            "Disconnecting will remove the saved connection to $targetName and wipe its encrypted API key from Android Keystore. You can reconnect anytime."
+            "Disconnecting will remove the connection to $targetName and clear its in-app browser session cookies. Your saved projects and reference images stay safe."
         }
         DisconnectConfirmDialog(
             targetName = targetName,

@@ -17,4 +17,9 @@
     <string name="verify_local_video">Verify Local Video</string>
     <string name="run_local_check">Run Local Engine Check &amp; Generate</string>
     <string name="film_studio_title">Lufash AI Film Studio</string>
+    <string name="official_logo_content_description">Lufash AI Official Logo</string>
+    <string name="splash_tagline">Create cinematic AI videos with your imagination</string>
+    <string name="splash_initializing">Initializing Lufash AI…</string>
+    <string name="splash_verifying_session">Verifying session…</string>
+    <string name="splash_ready">Ready</string>
 </resources>

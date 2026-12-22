@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -71,6 +72,7 @@ import com.lufash.ai.ui.screens.DeviceCompatibilityScreen
 import com.lufash.ai.ui.screens.EmailOtpLoginScreen
 import com.lufash.ai.ui.screens.LocalModelsScreen
 import com.lufash.ai.ui.screens.LoginScreen
+import com.lufash.ai.ui.screens.OfficialSplashScreen
 import com.lufash.ai.ui.screens.PhoneOtpLoginScreen
 import com.lufash.ai.ui.screens.ProfileScreen
 import com.lufash.ai.ui.screens.VideoPreviewScreen
@@ -79,6 +81,7 @@ import com.lufash.ai.ui.screens.WorkspaceScreen
 import com.lufash.ai.ui.theme.LufashColors
 import com.lufash.ai.ui.theme.LufashTheme
 import com.lufash.ai.viewmodel.StudioViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
@@ -175,8 +178,13 @@ private fun LufashRootApp() {
         }
     }
 
+    var showOfficialSplash by remember { mutableStateOf(true) }
+    var splashStatus by remember { mutableStateOf("Initializing Lufash AI…") }
+
     // Run workflow startup session restore & silent authorized Google check once on cold launch
     LaunchedEffect(Unit) {
+        val splashStart = System.currentTimeMillis()
+        splashStatus = "Verifying session…"
         val restoredStep = workflowEngine.restoreSessionOnStartup()
         when (restoredStep) {
             AuthWorkflowStep.AUTHENTICATED_DASHBOARD,
@@ -211,6 +219,11 @@ private fun LufashRootApp() {
             }
             else -> Unit
         }
+        splashStatus = "Ready"
+        val elapsed = System.currentTimeMillis() - splashStart
+        val remaining = (1650L - elapsed).coerceAtLeast(0L)
+        if (remaining > 0L) delay(remaining)
+        showOfficialSplash = false
     }
 
     val launchGoogleSignIn: () -> Unit = {
@@ -304,6 +317,10 @@ private fun LufashRootApp() {
                             navController.navigate(FilmStudioRoute)
                         },
                         onOpenFilmStudioResult = {
+                            navController.navigate(FilmStudioRoute)
+                        },
+                        onOpenConnectedWebsite = {
+                            filmViewModel.openConnectedWebsite()
                             navController.navigate(FilmStudioRoute)
                         },
                     )
@@ -485,6 +502,15 @@ private fun LufashRootApp() {
                     filmViewModel.showToast("Guest history kept separate on this device.")
                 },
             )
+        }
+
+        // Official cold-launch splash screen displaying untouched saved logo
+        AnimatedVisibility(
+            visible = showOfficialSplash,
+            exit = fadeOut(animationSpec = tween(durationMillis = 420)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            OfficialSplashScreen(statusText = splashStatus)
         }
     }
     }

@@ -3,10 +3,11 @@ package com.lufash.ai.filmstudio.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,23 +29,32 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Error
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.MovieCreation
+import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.SignalCellularAlt
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -54,41 +64,74 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lufash.ai.R
+import com.lufash.ai.filmstudio.model.FeatureSupportStatus
 import com.lufash.ai.filmstudio.model.FilmStudioUiState
 import com.lufash.ai.filmstudio.model.ScanStageStatus
+import com.lufash.ai.filmstudio.model.WebsiteAuthVerificationState
+import com.lufash.ai.filmstudio.model.WebsiteConnectionRecord
+import com.lufash.ai.filmstudio.model.WebsiteScanDiff
+import com.lufash.ai.filmstudio.network.RealTimeJobTracker
 import com.lufash.ai.filmstudio.viewmodel.FilmStudioViewModel
+import com.lufash.ai.network.NetworkTransportType
+import com.lufash.ai.network.OnlineConnectionState
 import com.lufash.ai.ui.components.BadgeTone
+import com.lufash.ai.ui.components.DisconnectConfirmDialog
 import com.lufash.ai.ui.components.GlassButtonVariant
 import com.lufash.ai.ui.components.GlassCard
 import com.lufash.ai.ui.components.GlassCardVariant
 import com.lufash.ai.ui.components.GlassGradientButton
 import com.lufash.ai.ui.components.GlassIconChipButton
+import com.lufash.ai.ui.components.GlassLogoHalo
 import com.lufash.ai.ui.components.GlassTopBar
 import com.lufash.ai.ui.components.StatusBadge
 import com.lufash.ai.ui.theme.LufashColors
 
+/**
+ * Online Website Connection Screen & Compatibility Dashboard.
+ * Preserves Lufash AI branding, logo, and Pink-Purple 3D Liquid Glass aesthetic.
+ * Exact required field order:
+ * 1. Website Link
+ * 2. Website Username (exact spelling & case preserved)
+ * 3. CONNECT & SCAN WEBSITE button
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FilmStudioConnectionScreen(
     state: FilmStudioUiState,
     viewModel: FilmStudioViewModel,
     onBack: () -> Unit,
 ) {
-    var showApiKey by remember { mutableStateOf(false) }
-    var showProxyField by remember { mutableStateOf(state.proxyUrlInput.isNotBlank()) }
+    val connectivity by viewModel.connectivitySnapshot.collectAsStateWithLifecycle()
+    val onlineState by viewModel.onlineConnectionState.collectAsStateWithLifecycle()
+    val liveTickMillis by viewModel.liveTickMillis.collectAsStateWithLifecycle()
+    var showDisconnectConfirm by remember { mutableStateOf(false) }
 
     val completedCount = state.scanStages.count { it.status == ScanStageStatus.COMPLETED }
     val progressRatio = if (state.scanStages.isEmpty()) 0f else completedCount.toFloat() / state.scanStages.size.toFloat()
     val hasStartedScan = state.isScanning || state.scanStages.any { it.status != ScanStageStatus.WAITING }
+
+    val textFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = LufashColors.InkPrimary,
+        unfocusedTextColor = LufashColors.InkPrimary,
+        focusedLabelColor = LufashColors.AccentPinkSoft,
+        unfocusedLabelColor = LufashColors.InkMuted,
+        focusedPlaceholderColor = LufashColors.InkMuted,
+        unfocusedPlaceholderColor = LufashColors.InkMuted,
+        cursorColor = LufashColors.AccentPink,
+        focusedBorderColor = LufashColors.AccentPink,
+        unfocusedBorderColor = LufashColors.AccentBorderIndigo,
+        focusedContainerColor = LufashColors.GlassCool.copy(alpha = 0.72f),
+        unfocusedContainerColor = LufashColors.GlassPearl.copy(alpha = 0.62f),
+    )
 
     Column(modifier = Modifier.fillMaxSize()) {
         GlassTopBar(modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
@@ -100,27 +143,38 @@ fun FilmStudioConnectionScreen(
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(19.dp))
             }
             Spacer(modifier = Modifier.width(8.dp))
+            GlassLogoHalo(size = 32.dp, spin = state.isScanning)
+            Spacer(modifier = Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = stringResource(R.string.film_studio_title),
-                    style = MaterialTheme.typography.titleMedium,
+                    text = "Website Connection",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = LufashColors.InkPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "Connect Official AI Video Provider",
+                    text = "${onlineState.label} · ${connectivity.transportLabel}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = LufashColors.InkMuted,
+                    color = when (onlineState) {
+                        OnlineConnectionState.ONLINE -> LufashColors.StatusSuccess
+                        OnlineConnectionState.CONNECTING -> LufashColors.AccentCyan
+                        OnlineConnectionState.INTERNET_UNAVAILABLE,
+                        OnlineConnectionState.SERVER_UNAVAILABLE -> LufashColors.StatusError
+                        OnlineConnectionState.WEBSITE_CONNECTION_REQUIRED -> LufashColors.StatusWarning
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (state.connection != null) {
+            if (state.websiteRecord != null) {
                 GlassGradientButton(
-                    onClick = { viewModel.openSubRoute(com.lufash.ai.filmstudio.model.FilmStudioSubRoute.WORKSPACE) },
+                    onClick = { viewModel.openConnectedWebsite() },
                     variant = GlassButtonVariant.Subtle,
-                    modifier = Modifier.testTag("film_conn_skip_to_workspace"),
+                    minHeight = 48.dp,
+                    modifier = Modifier.testTag("film_conn_open_site_chip"),
                 ) {
-                    Text("Studio")
+                    Text("Open")
                 }
             }
         }
@@ -134,161 +188,159 @@ fun FilmStudioConnectionScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 600.dp)
+                    .widthIn(max = 640.dp)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 18.dp),
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                // Hero Connection Header Card
-                GlassCard(variant = GlassCardVariant.Active, contentPadding = PaddingValues(20.dp)) {
+                // Live Internet Connectivity Status Bar
+                GlassCard(
+                    cornerRadius = 16.dp,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(50.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(LufashColors.AccentBlue, LufashColors.AccentViolet, LufashColors.AccentPink)
-                                    )
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                Icons.Filled.MovieCreation,
-                                contentDescription = null,
-                                tint = LufashColors.GlassWhite,
-                                modifier = Modifier.size(26.dp),
-                            )
-                        }
+                        Icon(
+                            imageVector = when {
+                                !connectivity.hasInternet -> Icons.Filled.CloudOff
+                                connectivity.transport == NetworkTransportType.CELLULAR -> Icons.Filled.SignalCellularAlt
+                                connectivity.transport == NetworkTransportType.WIFI -> Icons.Filled.Wifi
+                                else -> Icons.Filled.CloudDone
+                            },
+                            contentDescription = "Network status",
+                            tint = if (connectivity.hasInternet) LufashColors.StatusSuccess else LufashColors.StatusError,
+                            modifier = Modifier.size(20.dp),
+                        )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Connect Your Video API",
-                                style = MaterialTheme.typography.headlineSmall,
+                                text = onlineState.label,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                                 color = LufashColors.InkPrimary,
                             )
                             Text(
-                                text = "Only official REST/OpenAPI video endpoints are scanned. Private web portals and CAPTCHAs are never bypassed.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = LufashColors.InkSecondary,
+                                text = if (connectivity.hasInternet) {
+                                    "Active connection: ${connectivity.transportLabel}"
+                                } else {
+                                    "Turn on Wi-Fi or mobile data (4G/5G) to scan and connect."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LufashColors.InkMuted,
                             )
                         }
+                        GlassIconChipButton(
+                            onClick = { viewModel.refreshNetworkStatus() },
+                            contentDescription = "Refresh network status",
+                            modifier = Modifier.testTag("refresh_network_status_button"),
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
                     }
+                }
+
+                // Connection Form Card — EXACT REQUIRED ORDER
+                GlassCard(variant = GlassCardVariant.Active, contentPadding = PaddingValues(18.dp)) {
+                    Text(
+                        text = "Connect Your Existing Website Account",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = LufashColors.InkPrimary,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "No API key needed. Enter your website link and existing username to scan compatible features and open a secure sign-in session.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LufashColors.InkSecondary,
+                    )
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // Field 1: AI Website URL
+                    // FIRST FIELD — WEBSITE LINK
+                    Text(
+                        text = "Website Link",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = LufashColors.InkPrimary,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
                     OutlinedTextField(
                         value = state.websiteUrlInput,
                         onValueChange = { viewModel.updateWebsiteUrl(it) },
-                        label = { Text("AI Website URL") },
-                        placeholder = { Text("https://provider-website.com") },
+                        placeholder = { Text("Paste Your Website URL or Share Link") },
                         leadingIcon = {
-                            Icon(Icons.Filled.Language, contentDescription = null, tint = LufashColors.AccentBlue)
+                            Icon(Icons.Filled.Language, contentDescription = null, tint = LufashColors.AccentBlueSoft)
                         },
                         trailingIcon = {
                             if (state.websiteUrlInput.isNotEmpty()) {
                                 IconButton(onClick = { viewModel.updateWebsiteUrl("") }) {
-                                    Icon(Icons.Filled.Clear, contentDescription = "Clear URL")
+                                    Icon(Icons.Filled.Clear, contentDescription = "Clear website link", tint = LufashColors.InkSecondary)
                                 }
                             }
                         },
                         singleLine = true,
                         enabled = !state.isScanning,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            capitalization = KeyboardCapitalization.None,
+                            autoCorrectEnabled = false,
+                        ),
+                        colors = textFieldColors,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("film_website_url_input"),
                     )
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
 
-                    // Field 2: Website API Key
+                    // SECOND FIELD — WEBSITE USERNAME / ACCOUNT ID (exact case & spelling preserved)
+                    Text(
+                        text = "Website Username / Account ID",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = LufashColors.InkPrimary,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
                     OutlinedTextField(
-                        value = state.apiKeyInput,
-                        onValueChange = { viewModel.updateApiKey(it) },
-                        label = { Text("Website API Key") },
-                        placeholder = { Text("Enter your official API key") },
+                        value = state.websiteUsernameInput,
+                        onValueChange = { viewModel.updateWebsiteUsername(it) },
+                        placeholder = { Text("Enter Your Existing Username or Account ID") },
                         leadingIcon = {
-                            Icon(Icons.Filled.Key, contentDescription = null, tint = LufashColors.AccentViolet)
+                            Icon(Icons.Filled.AccountCircle, contentDescription = null, tint = LufashColors.AccentViolet)
                         },
                         trailingIcon = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (state.apiKeyInput.isNotEmpty()) {
-                                    IconButton(
-                                        onClick = { viewModel.clearApiKey() },
-                                        modifier = Modifier.testTag("film_clear_key_button"),
-                                    ) {
-                                        Icon(Icons.Filled.Clear, contentDescription = "Clear API key")
-                                    }
-                                }
-                                IconButton(
-                                    onClick = { showApiKey = !showApiKey },
-                                    modifier = Modifier.testTag("film_toggle_key_visibility"),
-                                ) {
-                                    Icon(
-                                        imageVector = if (showApiKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                        contentDescription = if (showApiKey) "Hide API key" else "Show API key",
-                                    )
+                            if (state.websiteUsernameInput.isNotEmpty()) {
+                                IconButton(onClick = { viewModel.updateWebsiteUsername("") }) {
+                                    Icon(Icons.Filled.Clear, contentDescription = "Clear username", tint = LufashColors.InkSecondary)
                                 }
                             }
                         },
+                        supportingText = {
+                            Text(
+                                text = "Exact spelling and uppercase/lowercase are preserved. Never enter your password here.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LufashColors.InkMuted,
+                            )
+                        },
                         singleLine = true,
                         enabled = !state.isScanning,
-                        visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Text,
+                            capitalization = KeyboardCapitalization.None,
+                            autoCorrectEnabled = false,
+                        ),
+                        colors = textFieldColors,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("film_api_key_input"),
+                            .testTag("film_website_username_input"),
                     )
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                    // Optional Lufash Backend Proxy toggle
+                    // Honest Security Note
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = !state.isScanning) { showProxyField = !showProxyField }
-                            .padding(horizontal = 4.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "Optional: Use Custom Lufash Backend Proxy",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = LufashColors.AccentViolet,
-                        )
-                        Icon(
-                            imageVector = if (showProxyField) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                            contentDescription = "Toggle custom proxy input",
-                            tint = LufashColors.AccentViolet,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-
-                    AnimatedVisibility(visible = showProxyField) {
-                        OutlinedTextField(
-                            value = state.proxyUrlInput,
-                            onValueChange = { viewModel.updateProxyUrl(it) },
-                            label = { Text("Custom Proxy HTTPS URL (optional)") },
-                            placeholder = { Text("https://your-lufash-proxy.example.com") },
-                            singleLine = true,
-                            enabled = !state.isScanning,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 8.dp)
-                                .testTag("film_proxy_url_input"),
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(LufashColors.GlassCool)
+                            .background(LufashColors.GlassCool.copy(alpha = 0.72f))
                             .border(1.dp, LufashColors.AccentBorderIndigo, RoundedCornerShape(12.dp))
                             .padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -296,28 +348,41 @@ fun FilmStudioConnectionScreen(
                     ) {
                         Icon(Icons.Filled.Security, contentDescription = null, tint = LufashColors.StatusSuccess, modifier = Modifier.size(18.dp))
                         Text(
-                            text = "API keys are encrypted with Android Keystore (AES-256-GCM) and never saved in plaintext or logged.",
+                            text = "Account passwords are only entered directly on the website's own secure HTTPS sign-in page — never inside Lufash AI.",
                             style = MaterialTheme.typography.bodySmall,
                             color = LufashColors.InkSecondary,
                         )
                     }
 
                     if (!state.scanError.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = state.scanError,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = LufashColors.StatusError,
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(LufashColors.StatusErrorBg)
                                 .border(1.dp, LufashColors.StatusErrorBorder, RoundedCornerShape(12.dp))
                                 .padding(12.dp),
-                        )
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            state.scanErrorType?.let { errType ->
+                                Text(
+                                    text = errType.title,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = LufashColors.StatusError,
+                                )
+                            }
+                            Text(
+                                text = state.scanError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LufashColors.InkPrimary,
+                            )
+                        }
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    // THIRD FIELD — CONNECT & SCAN WEBSITE BUTTON
                     GlassGradientButton(
                         onClick = { viewModel.connectAndScan() },
                         enabled = !state.isScanning,
@@ -331,14 +396,14 @@ fun FilmStudioConnectionScreen(
                                 color = LufashColors.GlassWhite,
                                 strokeWidth = 2.dp,
                             )
-                            Text("Scanning Provider API…")
+                            Text("SCANNING WEBSITE…")
                         } else {
                             Text("CONNECT & SCAN WEBSITE")
                         }
                     }
                 }
 
-                // Live 14-Stage Website Scanning Panel (only shown once scanning begins)
+                // Live 8-Stage Online Scanning Progress
                 AnimatedVisibility(visible = hasStartedScan) {
                     GlassCard(contentPadding = PaddingValues(16.dp)) {
                         Row(
@@ -347,14 +412,70 @@ fun FilmStudioConnectionScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Live Connection Stages",
-                                style = MaterialTheme.typography.titleSmall,
+                                text = "Live Website Scan Progress",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 color = LufashColors.InkPrimary,
                             )
                             StatusBadge(
                                 text = "$completedCount/${state.scanStages.size} DONE",
                                 tone = if (state.scanError != null) BadgeTone.Error else BadgeTone.Info,
                             )
+                        }
+                        if (state.liveScan.startedAtMillis > 0L) {
+                            val endClock = if (state.liveScan.isScanning) {
+                                liveTickMillis
+                            } else {
+                                state.liveScan.completedAtMillis.takeIf { it > 0L } ?: liveTickMillis
+                            }
+                            val scanElapsed = RealTimeJobTracker.formatElapsed(state.liveScan.startedAtMillis, endClock)
+                            Spacer(modifier = Modifier.height(6.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Filled.Schedule, contentDescription = null, tint = LufashColors.AccentCyan, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = if (state.liveScan.isScanning) "Elapsed: $scanElapsed" else "Scan Time: $scanElapsed",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = LufashColors.InkPrimary,
+                                    )
+                                }
+                                Text(
+                                    text = "Pages analyzed: ${state.liveScan.pagesAnalyzedCount}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LufashColors.AccentPinkSoft,
+                                )
+                            }
+                            if (state.liveScan.currentStageLabel.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = state.liveScan.currentStageLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LufashColors.InkMuted,
+                                )
+                            }
+                        }
+                        if (state.isScanning) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            GlassGradientButton(
+                                onClick = { viewModel.cancelWebsiteScan() },
+                                enabled = !state.liveScan.cancelRequested,
+                                variant = GlassButtonVariant.Subtle,
+                                fullWidth = true,
+                                minHeight = 48.dp,
+                                modifier = Modifier.testTag("cancel_website_scan_button"),
+                            ) {
+                                Icon(Icons.Filled.Cancel, contentDescription = null, tint = LufashColors.StatusError, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (state.liveScan.cancelRequested) "CANCELLING SCAN…" else "CANCEL SCAN",
+                                    color = LufashColors.StatusError,
+                                )
+                            }
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         LinearProgressIndicator(
@@ -366,18 +487,18 @@ fun FilmStudioConnectionScreen(
                             color = if (state.scanError != null) LufashColors.StatusError else LufashColors.AccentViolet,
                             trackColor = LufashColors.SlateBorder,
                         )
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             state.scanStages.forEach { stage ->
                                 val bg = when (stage.status) {
                                     ScanStageStatus.COMPLETED -> LufashColors.StatusSuccessBg
                                     ScanStageStatus.PROCESSING -> LufashColors.AccentContainer
                                     ScanStageStatus.FAILED -> LufashColors.StatusErrorBg
-                                    ScanStageStatus.WAITING -> LufashColors.GlassWhite.copy(alpha = 0.7f)
+                                    ScanStageStatus.WAITING -> LufashColors.GlassCool.copy(alpha = 0.45f)
                                 }
                                 val border = when (stage.status) {
                                     ScanStageStatus.COMPLETED -> LufashColors.StatusSuccessBorder
-                                    ScanStageStatus.PROCESSING -> LufashColors.AccentViolet.copy(alpha = 0.5f)
+                                    ScanStageStatus.PROCESSING -> LufashColors.AccentViolet.copy(alpha = 0.6f)
                                     ScanStageStatus.FAILED -> LufashColors.StatusErrorBorder
                                     ScanStageStatus.WAITING -> LufashColors.SlateBorder
                                 }
@@ -401,7 +522,7 @@ fun FilmStudioConnectionScreen(
                                         ScanStageStatus.PROCESSING -> CircularProgressIndicator(
                                             modifier = Modifier.size(16.dp),
                                             strokeWidth = 2.dp,
-                                            color = LufashColors.AccentViolet,
+                                            color = LufashColors.AccentCyan,
                                         )
                                         ScanStageStatus.FAILED -> Icon(
                                             Icons.Filled.Error,
@@ -432,22 +553,329 @@ fun FilmStudioConnectionScreen(
                                             )
                                         }
                                     }
-                                    Text(
-                                        text = stage.status.name,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = when (stage.status) {
-                                            ScanStageStatus.COMPLETED -> LufashColors.StatusSuccess
-                                            ScanStageStatus.PROCESSING -> LufashColors.AccentViolet
-                                            ScanStageStatus.FAILED -> LufashColors.StatusError
-                                            ScanStageStatus.WAITING -> LufashColors.InkMuted
-                                        },
-                                    )
                                 }
                             }
                         }
                     }
                 }
+
+                // Website Connection Dashboard & Compatibility Report (real scanned data only)
+                state.websiteRecord?.let { record ->
+                    WebsiteConnectionDashboardCard(
+                        record = record,
+                        isScanning = state.isScanning,
+                        onRescan = { viewModel.rescanWebsite() },
+                        onImportFeatures = { viewModel.importAvailableFeatures() },
+                        onOpenWebsite = { viewModel.openConnectedWebsite() },
+                        onRequestDisconnect = { showDisconnectConfirm = true },
+                    )
+                    record.universalProfile?.let { profile ->
+                        ReconstructedFeaturePanel(
+                            profile = profile,
+                            onOpenFeature = { entry -> viewModel.openReconstructedFeature(entry) },
+                        )
+                    }
+                }
             }
         }
+    }
+
+    if (showDisconnectConfirm) {
+        val target = state.websiteRecord?.websiteName ?: "Connected Website"
+        DisconnectConfirmDialog(
+            targetName = target,
+            detailText = "Disconnecting will remove the connection to $target and clear its in-app browser session cookies. Your saved Lufash AI projects and reference images stay safe.",
+            onConfirm = {
+                showDisconnectConfirm = false
+                viewModel.disconnect()
+            },
+            onDismiss = { showDisconnectConfirm = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WebsiteConnectionDashboardCard(
+    record: WebsiteConnectionRecord,
+    isScanning: Boolean,
+    onRescan: () -> Unit,
+    onImportFeatures: () -> Unit,
+    onOpenWebsite: () -> Unit,
+    onRequestDisconnect: () -> Unit,
+) {
+    val report = record.latestReport
+    val authTone = when (record.authState) {
+        WebsiteAuthVerificationState.SESSION_AUTHORIZED -> BadgeTone.Success
+        WebsiteAuthVerificationState.PUBLIC_SCAN_ONLY -> BadgeTone.Info
+        WebsiteAuthVerificationState.BLOCKED_BY_SITE,
+        WebsiteAuthVerificationState.AUTH_EXPIRED -> BadgeTone.Error
+        WebsiteAuthVerificationState.UNVERIFIED_LOGIN_REQUIRED -> BadgeTone.Warning
+    }
+
+    GlassCard(
+        variant = if (record.isAccountVerified) GlassCardVariant.Active else GlassCardVariant.Default,
+        contentPadding = PaddingValues(18.dp),
+        modifier = Modifier.testTag("website_connection_dashboard"),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = record.websiteName,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = LufashColors.InkPrimary,
+                )
+                Text(
+                    text = record.resolvedUrl,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = LufashColors.InkMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            StatusBadge(
+                text = if (record.isAccountVerified) "VERIFIED" else "SIGN-IN NEEDED",
+                tone = authTone,
+                showDot = true,
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Key-Value Overview
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(LufashColors.GlassCool.copy(alpha = 0.72f))
+                .border(1.dp, LufashColors.SlateBorder, RoundedCornerShape(14.dp))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            DashRow("Connected Username", record.username)
+            DashRow("Connection Status", if (record.isAccountVerified) "Verified Session" else "Public Scan Only")
+            DashRow("Auth Status", record.authState.label)
+            DashRow("Integration Mode", record.integrationMethod.label)
+            DashRow("Last Scan Time", formatFilmTimestamp(record.lastScanMillis))
+            DashRow("Ref Image Limit", report.referenceImageLimitSummary)
+            DashRow("Imported Features", "${record.importedFeatureIds.size} imported")
+            if (report.redirectChain.isNotEmpty()) {
+                DashRow("Redirects Followed", "${report.redirectChain.size} hop(s)")
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = report.scanSummary,
+            style = MaterialTheme.typography.bodySmall,
+            color = LufashColors.InkSecondary,
+        )
+
+        // Rescan Diff Banner (if rescanned)
+        record.lastDiff?.takeIf { it.hasChanges }?.let { diff ->
+            Spacer(modifier = Modifier.height(12.dp))
+            ScanDiffCard(diff = diff)
+        }
+
+        // Available & Scanned Features
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(
+            text = "Website Compatibility Report",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+            color = LufashColors.InkPrimary,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            report.features.forEach { feature ->
+                val isImported = feature.id in record.importedFeatureIds
+                val tone = when {
+                    isImported -> BadgeTone.Success
+                    feature.status == FeatureSupportStatus.VERIFIED_SUPPORTED -> BadgeTone.Success
+                    feature.status == FeatureSupportStatus.REQUIRES_LOGIN_SESSION -> BadgeTone.Info
+                    feature.status == FeatureSupportStatus.UNSUPPORTED -> BadgeTone.Error
+                    else -> BadgeTone.Neutral
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(LufashColors.GlassPearl.copy(alpha = 0.65f))
+                        .border(1.dp, LufashColors.SlateBorder, RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = feature.title,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = LufashColors.InkPrimary,
+                        )
+                        Text(
+                            text = feature.detail,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LufashColors.InkMuted,
+                        )
+                    }
+                    StatusBadge(
+                        text = if (isImported) "IMPORTED" else feature.status.label.uppercase(),
+                        tone = tone,
+                    )
+                }
+            }
+        }
+
+        // Unsupported / Limitation Notes
+        if (report.unsupportedReasons.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = "Limitations & Security Notes",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = LufashColors.StatusWarning,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            report.unsupportedReasons.forEach { reason ->
+                Text(
+                    text = "• $reason",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LufashColors.InkSecondary,
+                )
+            }
+        }
+
+        // Supported Models (from verified spec only)
+        if (report.models.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = "Verified Models (${report.models.size})",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = LufashColors.InkPrimary,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                report.models.forEach { m ->
+                    StatusBadge(text = m.name, tone = BadgeTone.Success)
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+        HorizontalDivider(color = LufashColors.SlateBorder)
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // EXACT 4 REQUIRED DASHBOARD CONTROLS
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            GlassGradientButton(
+                onClick = onOpenWebsite,
+                fullWidth = true,
+                minHeight = 50.dp,
+                modifier = Modifier.testTag("dashboard_open_website_button"),
+            ) {
+                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text("OPEN CONNECTED WEBSITE")
+            }
+
+            GlassGradientButton(
+                onClick = onImportFeatures,
+                variant = GlassButtonVariant.Subtle,
+                fullWidth = true,
+                minHeight = 48.dp,
+                modifier = Modifier.testTag("dashboard_import_features_button"),
+            ) {
+                Icon(Icons.Filled.Download, contentDescription = null, tint = LufashColors.AccentCyan, modifier = Modifier.size(18.dp))
+                Text("IMPORT AVAILABLE FEATURES")
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GlassGradientButton(
+                    onClick = onRescan,
+                    enabled = !isScanning,
+                    variant = GlassButtonVariant.Subtle,
+                    minHeight = 48.dp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("dashboard_rescan_button"),
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text("SCAN WEBSITE AGAIN", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+
+            GlassGradientButton(
+                onClick = onRequestDisconnect,
+                variant = GlassButtonVariant.Subtle,
+                fullWidth = true,
+                minHeight = 48.dp,
+                modifier = Modifier.testTag("dashboard_disconnect_button"),
+            ) {
+                Icon(Icons.Filled.LinkOff, contentDescription = null, tint = LufashColors.StatusError, modifier = Modifier.size(18.dp))
+                Text("DISCONNECT WEBSITE", color = LufashColors.StatusError)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScanDiffCard(diff: WebsiteScanDiff) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(LufashColors.StatusInfoBg)
+            .border(1.dp, LufashColors.StatusInfoBorder, RoundedCornerShape(12.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(Icons.AutoMirrored.Filled.CompareArrows, contentDescription = null, tint = LufashColors.AccentCyan, modifier = Modifier.size(16.dp))
+            Text(
+                text = "Changes Since Previous Scan",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = LufashColors.InkPrimary,
+            )
+        }
+        diff.addedFeatures.forEach { Text("+ Feature: $it", style = MaterialTheme.typography.bodySmall, color = LufashColors.StatusSuccess) }
+        diff.removedFeatures.forEach { Text("− Removed: $it", style = MaterialTheme.typography.bodySmall, color = LufashColors.StatusError) }
+        diff.changedFeatures.forEach { Text("• Updated: $it", style = MaterialTheme.typography.bodySmall, color = LufashColors.AccentCyan) }
+        diff.addedModels.forEach { Text("+ Model: $it", style = MaterialTheme.typography.bodySmall, color = LufashColors.StatusSuccess) }
+        diff.removedModels.forEach { Text("− Model removed: $it", style = MaterialTheme.typography.bodySmall, color = LufashColors.StatusWarning) }
+        diff.referenceLimitChanged?.let { Text("• Reference limit: $it", style = MaterialTheme.typography.bodySmall, color = LufashColors.AccentCyan) }
+    }
+}
+
+@Composable
+private fun DashRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = LufashColors.InkMuted,
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+            color = LufashColors.InkPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

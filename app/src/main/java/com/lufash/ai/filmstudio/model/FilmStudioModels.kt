@@ -77,6 +77,11 @@ data class FilmStudioImageItem(
     val id: String,
     val uriString: String,
     val displayName: String,
+    val mimeType: String = "",
+    val sizeBytes: Long = 0L,
+    val widthPx: Int = 0,
+    val heightPx: Int = 0,
+    val formatLabel: String = "",
 )
 
 @Serializable
@@ -151,6 +156,7 @@ data class FilmStudioDownloadRecord(
 enum class FilmStudioSubRoute {
     CONNECTION,
     WORKSPACE,
+    AUTHORIZED_BROWSER,
     RESULT,
     LIBRARY,
 }
@@ -159,19 +165,23 @@ data class FilmStudioUiState(
     val initialized: Boolean = false,
     val subRoute: FilmStudioSubRoute = FilmStudioSubRoute.CONNECTION,
     val connection: ProviderConnection? = null,
+    val websiteRecord: WebsiteConnectionRecord? = null,
     val showConnectionSheet: Boolean = false,
     val websiteUrlInput: String = "",
-    val apiKeyInput: String = "",
-    val proxyUrlInput: String = "",
+    val websiteUsernameInput: String = "",
     val isScanning: Boolean = false,
     val scanStages: List<ScanStageState> = defaultScanStages(),
     val scanError: String? = null,
+    val scanErrorType: WebsiteScanErrorType? = null,
     val models: List<FilmStudioModel> = emptyList(),
     val selectedModelId: String? = null,
     val generationMode: String = "TEXT_TO_VIDEO",
     val referenceImages: List<FilmStudioImageItem> = emptyList(),
     val firstFrame: FilmStudioImageItem? = null,
     val lastFrame: FilmStudioImageItem? = null,
+    val isImportingImages: Boolean = false,
+    val imageImportProgress: Float = 0f,
+    val imageImportError: String? = null,
     val mainPrompt: String = "",
     val negativePrompt: String = "",
     val cameraMovement: String = "",
@@ -190,24 +200,28 @@ data class FilmStudioUiState(
     val downloadHistory: List<FilmStudioDownloadRecord> = emptyList(),
     val generationError: String? = null,
     val statusToast: String? = null,
+    val isBrowserLoading: Boolean = false,
+    val activeBrowserUrl: String = "",
+    val liveScan: LiveScanState = LiveScanState(),
+    val liveJobs: List<LiveProcessingJob> = emptyList(),
 ) {
     val selectedModel: FilmStudioModel?
         get() = models.firstOrNull { it.id == selectedModelId } ?: models.firstOrNull()
+
+    val isWebsiteConnected: Boolean
+        get() = websiteRecord != null
+
+    val isAccountVerified: Boolean
+        get() = websiteRecord?.isAccountVerified == true
 }
 
 fun defaultScanStages(): List<ScanStageState> = listOf(
-    ScanStageState(1, "Validating Website URL"),
-    ScanStageState(2, "Connecting to Provider"),
-    ScanStageState(3, "Authenticating API Key"),
-    ScanStageState(4, "Identifying AI Provider"),
-    ScanStageState(5, "Scanning Official API Capabilities"),
-    ScanStageState(6, "Discovering Available Video Models"),
-    ScanStageState(7, "Checking Model Versions"),
-    ScanStageState(8, "Reading Supported Image Upload Limits"),
-    ScanStageState(9, "Detecting Video Duration Options"),
-    ScanStageState(10, "Detecting Resolution and Quality Options"),
-    ScanStageState(11, "Checking Aspect Ratios and FPS"),
-    ScanStageState(12, "Verifying Account Access"),
-    ScanStageState(13, "Saving Secure Connection"),
-    ScanStageState(14, "Loading Film Studio Workspace"),
+    ScanStageState(1, "Validating Website Link & Username"),
+    ScanStageState(2, "Checking Internet Connectivity (Wi-Fi / 4G / 5G)"),
+    ScanStageState(3, "Resolving Public DNS & Security Rules"),
+    ScanStageState(4, "Connecting & Following Safe Redirects"),
+    ScanStageState(5, "Checking Public Scanning Policy (robots.txt)"),
+    ScanStageState(6, "Probing Public OpenAPI / App Manifest"),
+    ScanStageState(7, "Building Real Compatibility Report"),
+    ScanStageState(8, "Checking Changes & Saving Connection"),
 )

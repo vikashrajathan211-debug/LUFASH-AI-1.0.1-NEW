@@ -507,22 +507,23 @@ fun GlassLogoHalo(
                 )
             }
         }
+        val innerSize = size - if (spin) 6.dp else 0.dp
+        val innerShape = RoundedCornerShape((innerSize.value * 0.24f).dp)
         Surface(
             modifier = Modifier
-                .size(size - if (spin) 6.dp else 0.dp)
-                .border(1.2.dp, LufashColors.GlassWhite.copy(alpha = 0.85f), CircleShape),
-            shape = CircleShape,
-            color = LufashColors.GlassWhite,
+                .size(innerSize)
+                .border(1.dp, LufashColors.GlassRimHighlight.copy(alpha = 0.55f), innerShape),
+            shape = innerShape,
+            color = LufashColors.SplashObsidian,
             shadowElevation = 6.dp,
         ) {
             Image(
-                painter = painterResource(id = R.drawable.ic_studio_emblem),
-                contentDescription = stringResource(R.string.emblem_content_description),
-                contentScale = ContentScale.Crop,
+                painter = painterResource(id = R.drawable.lufash_official_logo),
+                contentDescription = stringResource(R.string.official_logo_content_description),
+                contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(2.dp)
-                    .clip(CircleShape),
+                    .clip(innerShape),
             )
         }
     }

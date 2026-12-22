@@ -67,6 +67,7 @@ object LufashColors {
     val StatusInfoBorder = Color(0x88FF72C6)
 
     val VideoStage = Color(0xFF0A0314)
+    val SplashObsidian = Color(0xFF010105)
 
     // Glass sheens, glows, layered 3D shadows
     val HairlineBorder = Color(0x42F5D0FE)

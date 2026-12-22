@@ -53,7 +53,17 @@ data class JobPollResult(
     val providerProgressPercent: Int? = null,
     val videoUrl: String = "",
     val errorMessage: String = "",
+    val queuePosition: Int? = null,
+    val estimatedRemainingSeconds: Int? = null,
+    val renderingStatus: String = "",
+    val computeInfo: String = "",
 )
+
+sealed interface CancelJobOutcome {
+    data class Confirmed(val detail: String = "Backend confirmed cancellation.") : CancelJobOutcome
+    data class Unavailable(val reason: String) : CancelJobOutcome
+    data class Failed(val error: String) : CancelJobOutcome
+}
 
 interface ProviderAuthAdapter {
     fun buildAuthHeaders(apiKey: String): Map<String, String>
@@ -103,6 +113,11 @@ interface FilmStudioProviderAdapter :
     JobStatusAdapter,
     ResultRetrievalAdapter {
     val providerType: ProviderType
+    suspend fun cancelJob(
+        apiBaseUrl: String,
+        apiKey: String,
+        remoteJobId: String,
+    ): CancelJobOutcome = CancelJobOutcome.Unavailable("This provider does not expose a documented cancellation endpoint.")
 }
 
 private val safeJson = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -263,12 +278,27 @@ class CustomProxyAdapter : FilmStudioProviderAdapter {
                 providerProgressPercent = obj["progressPercent"]?.jsonPrimitive?.intOrNull,
                 videoUrl = extractVideoUrl(obj),
                 errorMessage = obj["error"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                queuePosition = (obj["queuePosition"] ?: obj["queue_position"])?.jsonPrimitive?.intOrNull,
+                estimatedRemainingSeconds = (obj["estimatedRemainingSeconds"] ?: obj["eta_seconds"] ?: obj["etaSeconds"])?.jsonPrimitive?.intOrNull,
+                renderingStatus = (obj["renderingStatus"] ?: obj["rendering_status"])?.jsonPrimitive?.contentOrNull.orEmpty(),
+                computeInfo = (obj["computeInfo"] ?: obj["gpu"] ?: obj["engine"])?.jsonPrimitive?.contentOrNull.orEmpty(),
             )
         }
 
     override fun extractVideoUrl(responseJson: JsonObject): String =
         responseJson["videoUrl"]?.jsonPrimitive?.contentOrNull
             ?: responseJson["outputUrl"]?.jsonPrimitive?.contentOrNull.orEmpty()
+
+    override suspend fun cancelJob(apiBaseUrl: String, apiKey: String, remoteJobId: String): CancelJobOutcome {
+        val resp = HttpExecutor.request("POST", "$apiBaseUrl/api/film-studio/jobs/$remoteJobId/cancel", buildAuthHeaders(apiKey))
+            .getOrElse { return CancelJobOutcome.Failed(it.message ?: "Network error while cancelling job.") }
+        return when {
+            resp.isSuccessful -> CancelJobOutcome.Confirmed("Cancellation confirmed by backend proxy.")
+            resp.code == 404 || resp.code == 405 || resp.code == 501 ->
+                CancelJobOutcome.Unavailable("Backend proxy does not support job cancellation (HTTP ${resp.code}).")
+            else -> CancelJobOutcome.Failed(extractErrorDetail(resp.code, resp.body))
+        }
+    }
 }
 
 /**
@@ -396,6 +426,10 @@ class RunwayApiAdapter : FilmStudioProviderAdapter {
                 providerProgressPercent = progress,
                 videoUrl = extractVideoUrl(obj),
                 errorMessage = obj["failure"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                queuePosition = (obj["queuePosition"] ?: obj["queue_position"])?.jsonPrimitive?.intOrNull,
+                estimatedRemainingSeconds = (obj["estimatedRemainingSeconds"] ?: obj["eta_seconds"])?.jsonPrimitive?.intOrNull,
+                renderingStatus = obj["failureCode"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                computeInfo = "",
             )
         }
 
@@ -405,6 +439,16 @@ class RunwayApiAdapter : FilmStudioProviderAdapter {
             return output.first().jsonPrimitive.contentOrNull.orEmpty()
         }
         return responseJson["videoUrl"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    }
+
+    override suspend fun cancelJob(apiBaseUrl: String, apiKey: String, remoteJobId: String): CancelJobOutcome {
+        val resp = HttpExecutor.request("DELETE", "$apiBaseUrl/v1/tasks/$remoteJobId", buildAuthHeaders(apiKey))
+            .getOrElse { return CancelJobOutcome.Failed(it.message ?: "Network error cancelling Runway task.") }
+        return when {
+            resp.isSuccessful || resp.code == 204 -> CancelJobOutcome.Confirmed("Runway task cancellation confirmed.")
+            resp.code == 404 || resp.code == 405 -> CancelJobOutcome.Unavailable("Runway task could not be cancelled (HTTP ${resp.code}).")
+            else -> CancelJobOutcome.Failed(extractErrorDetail(resp.code, resp.body))
+        }
     }
 }
 
@@ -521,11 +565,25 @@ class LumaApiAdapter : FilmStudioProviderAdapter {
                 statusDetail = state.ifBlank { "Polling" },
                 videoUrl = extractVideoUrl(obj),
                 errorMessage = obj["failure_reason"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                queuePosition = (obj["queue_position"] ?: obj["queuePosition"])?.jsonPrimitive?.intOrNull,
+                estimatedRemainingSeconds = (obj["eta_seconds"] ?: obj["estimatedRemainingSeconds"])?.jsonPrimitive?.intOrNull,
+                renderingStatus = obj["state"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                computeInfo = "",
             )
         }
 
     override fun extractVideoUrl(responseJson: JsonObject): String =
         (responseJson["assets"] as? JsonObject)?.get("video")?.jsonPrimitive?.contentOrNull.orEmpty()
+
+    override suspend fun cancelJob(apiBaseUrl: String, apiKey: String, remoteJobId: String): CancelJobOutcome {
+        val resp = HttpExecutor.request("DELETE", "$apiBaseUrl/dream-machine/v1/generations/$remoteJobId", buildAuthHeaders(apiKey))
+            .getOrElse { return CancelJobOutcome.Failed(it.message ?: "Network error cancelling Luma generation.") }
+        return when {
+            resp.isSuccessful || resp.code == 204 -> CancelJobOutcome.Confirmed("Luma generation cancellation confirmed.")
+            resp.code == 404 || resp.code == 405 -> CancelJobOutcome.Unavailable("Luma cancellation unavailable for this generation (HTTP ${resp.code}).")
+            else -> CancelJobOutcome.Failed(extractErrorDetail(resp.code, resp.body))
+        }
+    }
 }
 
 /**
@@ -635,6 +693,10 @@ class OpenApiGenericVideoAdapter : FilmStudioProviderAdapter {
                 providerProgressPercent = obj["progress"]?.jsonPrimitive?.intOrNull,
                 videoUrl = extractVideoUrl(obj),
                 errorMessage = obj["error"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                queuePosition = (obj["queue_position"] ?: obj["queuePosition"])?.jsonPrimitive?.intOrNull,
+                estimatedRemainingSeconds = (obj["eta_seconds"] ?: obj["estimatedRemainingSeconds"])?.jsonPrimitive?.intOrNull,
+                renderingStatus = (obj["rendering_status"] ?: obj["stage"])?.jsonPrimitive?.contentOrNull.orEmpty(),
+                computeInfo = (obj["compute_info"] ?: obj["gpu"] ?: obj["engine"])?.jsonPrimitive?.contentOrNull.orEmpty(),
             )
         }
 

@@ -15,8 +15,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,10 +26,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
@@ -49,7 +53,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.lufash.ai.filmstudio.data.ReferenceImageManager
 import com.lufash.ai.filmstudio.model.FilmStudioImageItem
 import com.lufash.ai.ui.theme.LufashColors
 import kotlin.math.PI
@@ -66,9 +72,14 @@ private data class BubbleSpec(
 )
 
 /**
- * Animated floating-bubble 3D Liquid Glass upload frame shown ONLY in OMNI REFERENCE mode.
+ * Upgraded animated floating-bubble 3D Liquid Glass upload frame shown in OMNI REFERENCE mode.
+ * Supports:
+ * - Native Android Photo Picker (multiple selection) + File Picker fallback
+ * - Real image previews with format / pixel dimensions / file size metadata
+ * - Add More, Replace, Remove, Reorder (left/right)
+ * - Import progress bar & clear error reporting
+ * - Optional separate First Frame & Last Frame upload slots
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OmniBubbleUploadFrame(
     images: List<FilmStudioImageItem>,
@@ -77,6 +88,21 @@ fun OmniBubbleUploadFrame(
     onPickImages: () -> Unit,
     onRemoveImage: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onPickFiles: (() -> Unit)? = null,
+    onReplaceImage: ((String) -> Unit)? = null,
+    onMoveImage: ((Int, Int) -> Unit)? = null,
+    firstFrame: FilmStudioImageItem? = null,
+    lastFrame: FilmStudioImageItem? = null,
+    showFirstFrameSlot: Boolean = false,
+    showLastFrameSlot: Boolean = false,
+    onPickFirstFrame: (() -> Unit)? = null,
+    onClearFirstFrame: (() -> Unit)? = null,
+    onPickLastFrame: (() -> Unit)? = null,
+    onClearLastFrame: (() -> Unit)? = null,
+    isImporting: Boolean = false,
+    importProgress: Float = 0f,
+    importError: String? = null,
+    onDismissError: (() -> Unit)? = null,
 ) {
     val bubbles = remember {
         listOf(
@@ -102,16 +128,13 @@ fun OmniBubbleUploadFrame(
 
     val bubble = LocalBubbleFeedback.current
     val shape = RoundedCornerShape(22.dp)
+    val modelMax = maxImages?.takeIf { it > 0 }
     val effectiveLimitLabel = when {
-        !isModelConnected -> "Connect API to read model limit"
-        maxImages == null || maxImages <= 0 -> "Not supported by selected model"
-        else -> "${images.size} / $maxImages image(s)"
+        modelMax != null -> "${images.size} / $modelMax image(s)"
+        isModelConnected -> "${images.size} selected (website limit)"
+        else -> "${images.size} selected · Gallery ready"
     }
-    val canAdd = when {
-        !isModelConnected -> images.isEmpty() // Honest preview before connecting
-        maxImages == null || maxImages <= 0 -> false
-        else -> images.size < maxImages
-    }
+    val canAdd = modelMax == null || images.size < modelMax
 
     GlassCard(
         modifier = modifier.fillMaxWidth(),
@@ -125,7 +148,7 @@ fun OmniBubbleUploadFrame(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "OMNI REFERENCE",
+                text = "OMNI REFERENCE IMAGES",
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                 color = LufashColors.InkPrimary,
             )
@@ -136,17 +159,49 @@ fun OmniBubbleUploadFrame(
             )
         }
 
+        // Separate First Frame & Last Frame controls (hidden when unsupported by selected model)
+        if (showFirstFrameSlot || showLastFrameSlot) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (showFirstFrameSlot) {
+                    KeyframeSlotCard(
+                        label = "First Frame",
+                        item = firstFrame,
+                        onPick = { onPickFirstFrame?.invoke() },
+                        onClear = { onClearFirstFrame?.invoke() },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("omni_first_frame_slot"),
+                    )
+                }
+                if (showLastFrameSlot) {
+                    KeyframeSlotCard(
+                        label = "Last Frame",
+                        item = lastFrame,
+                        onPick = { onPickLastFrame?.invoke() },
+                        onClear = { onClearLastFrame?.invoke() },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("omni_last_frame_slot"),
+                    )
+                }
+            }
+        }
+
         Spacer(modifier = Modifier.height(12.dp))
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (images.isEmpty()) 164.dp else 118.dp)
+                .height(if (images.isEmpty()) 146.dp else 104.dp)
                 .shadow(
-                    elevation = 12.dp,
+                    elevation = 10.dp,
                     shape = shape,
                     ambientColor = LufashColors.CardGlow,
-                    spotColor = LufashColors.AccentPink.copy(alpha = 0.45f),
+                    spotColor = LufashColors.AccentPink.copy(alpha = 0.42f),
                 )
                 .clip(shape)
                 .background(
@@ -174,7 +229,7 @@ fun OmniBubbleUploadFrame(
                     shape,
                 )
                 .clickable(
-                    enabled = canAdd,
+                    enabled = canAdd && !isImporting,
                     interactionSource = remember { MutableInteractionSource() },
                     indication = ripple(color = LufashColors.AccentPinkSoft.copy(alpha = 0.30f)),
                     onClick = {
@@ -185,7 +240,6 @@ fun OmniBubbleUploadFrame(
                 .testTag("omni_bubble_upload_frame"),
             contentAlignment = Alignment.Center,
         ) {
-            // Animated floating transparent bubbles & gentle iridescent glow
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
@@ -196,8 +250,8 @@ fun OmniBubbleUploadFrame(
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                LufashColors.GlassWhite.copy(alpha = 0.42f),
-                                b.tint.copy(alpha = 0.38f),
+                                LufashColors.GlassWhite.copy(alpha = 0.40f),
+                                b.tint.copy(alpha = 0.36f),
                                 Color.Transparent,
                             ),
                             center = Offset(cx - r * 0.25f, cy - r * 0.25f),
@@ -207,7 +261,7 @@ fun OmniBubbleUploadFrame(
                         center = Offset(cx, cy),
                     )
                     drawCircle(
-                        color = LufashColors.AccentPinkSoft.copy(alpha = 0.45f),
+                        color = LufashColors.AccentPinkSoft.copy(alpha = 0.40f),
                         radius = r,
                         center = Offset(cx, cy),
                         style = Stroke(width = 1.2.dp.toPx()),
@@ -217,12 +271,12 @@ fun OmniBubbleUploadFrame(
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(horizontal = 16.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
                         .background(
                             Brush.linearGradient(
@@ -234,17 +288,17 @@ fun OmniBubbleUploadFrame(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.AddPhotoAlternate,
-                        contentDescription = "Upload reference image",
+                        contentDescription = "Add reference images from Gallery",
                         tint = LufashColors.GlassWhite,
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
                 Text(
                     text = when {
-                        !isModelConnected && images.isNotEmpty() -> "Connect API to verify multi-image limit"
-                        isModelConnected && (maxImages == null || maxImages <= 0) -> "Selected model does not support reference images"
-                        canAdd -> "Tap to Upload Reference Image"
-                        else -> "Maximum Reference Limit Reached"
+                        isImporting -> "Importing selected image(s)…"
+                        !canAdd -> "Maximum Limit Reached ($modelMax)"
+                        images.isEmpty() -> "Tap to Pick Reference Images from Gallery"
+                        else -> "Add More Images"
                     },
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = LufashColors.InkPrimary,
@@ -253,47 +307,233 @@ fun OmniBubbleUploadFrame(
             }
         }
 
+        // Gallery + File Picker quick actions
+        if (onPickFiles != null && canAdd) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GlassGradientButton(
+                    onClick = onPickImages,
+                    enabled = !isImporting,
+                    variant = GlassButtonVariant.Subtle,
+                    minHeight = 48.dp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("omni_pick_gallery_button"),
+                ) {
+                    Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text("Gallery", maxLines = 1)
+                }
+                GlassGradientButton(
+                    onClick = onPickFiles,
+                    enabled = !isImporting,
+                    variant = GlassButtonVariant.Subtle,
+                    minHeight = 48.dp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("omni_pick_files_button"),
+                ) {
+                    Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text("Files", maxLines = 1)
+                }
+            }
+        }
+
+        if (isImporting) {
+            Spacer(modifier = Modifier.height(8.dp))
+            LinearProgressIndicator(
+                progress = { importProgress.coerceIn(0.05f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(CircleShape),
+                color = LufashColors.AccentCyan,
+                trackColor = LufashColors.SlateBorder,
+            )
+        }
+
+        if (!importError.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(LufashColors.StatusErrorBg)
+                    .border(1.dp, LufashColors.StatusErrorBorder, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = importError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LufashColors.InkPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                if (onDismissError != null) {
+                    IconButton(onClick = onDismissError) {
+                        Icon(Icons.Filled.Close, contentDescription = "Dismiss image error", tint = LufashColors.InkSecondary)
+                    }
+                }
+            }
+        }
+
+        // Selected reference image list with preview, metadata, reorder, replace, remove
         if (images.isNotEmpty()) {
             Spacer(modifier = Modifier.height(12.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                images.forEach { img ->
-                    Box(
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                images.forEachIndexed { idx, img ->
+                    Row(
                         modifier = Modifier
-                            .size(84.dp)
+                            .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .border(1.5.dp, LufashColors.AccentBorderViolet, RoundedCornerShape(14.dp)),
+                            .background(LufashColors.GlassCool.copy(alpha = 0.78f))
+                            .border(1.dp, LufashColors.AccentBorderIndigo, RoundedCornerShape(14.dp))
+                            .padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         LocalUriImage(
                             uriString = img.uriString,
                             contentDescription = img.displayName,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        IconButton(
-                            onClick = { onRemoveImage(img.id) },
                             modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .testTag("omni_remove_image_${img.id}"),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .clip(CircleShape)
-                                    .background(LufashColors.InkPrimary.copy(alpha = 0.78f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = "Remove image",
-                                    tint = LufashColors.GlassWhite,
-                                    modifier = Modifier.size(14.dp),
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(1.dp, LufashColors.AccentBorderViolet, RoundedCornerShape(10.dp)),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "#${idx + 1} · ${img.displayName}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = LufashColors.InkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val meta = buildList {
+                                if (img.formatLabel.isNotBlank()) add(img.formatLabel)
+                                if (img.widthPx > 0 && img.heightPx > 0) add("${img.widthPx}×${img.heightPx}")
+                                val sz = ReferenceImageManager.formatSize(img.sizeBytes)
+                                if (sz.isNotBlank()) add(sz)
+                            }.joinToString(" · ")
+                            if (meta.isNotBlank()) {
+                                Text(
+                                    text = meta,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LufashColors.InkMuted,
+                                    maxLines = 1,
                                 )
                             }
                         }
+                        if (onMoveImage != null && images.size > 1) {
+                            IconButton(
+                                onClick = { onMoveImage(idx, -1) },
+                                enabled = idx > 0,
+                                modifier = Modifier.testTag("omni_move_up_${img.id}"),
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Move image earlier")
+                            }
+                            IconButton(
+                                onClick = { onMoveImage(idx, 1) },
+                                enabled = idx < images.lastIndex,
+                                modifier = Modifier.testTag("omni_move_down_${img.id}"),
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Move image later")
+                            }
+                        }
+                        if (onReplaceImage != null) {
+                            IconButton(
+                                onClick = { onReplaceImage(img.id) },
+                                modifier = Modifier.testTag("omni_replace_image_${img.id}"),
+                            ) {
+                                Icon(Icons.Filled.SwapHoriz, contentDescription = "Replace image", tint = LufashColors.AccentCyan)
+                            }
+                        }
+                        IconButton(
+                            onClick = { onRemoveImage(img.id) },
+                            modifier = Modifier.testTag("omni_remove_image_${img.id}"),
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = "Remove image", tint = LufashColors.StatusError)
+                        }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeyframeSlotCard(
+    label: String,
+    item: FilmStudioImageItem?,
+    onPick: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(LufashColors.GlassCool.copy(alpha = 0.72f))
+            .border(1.dp, LufashColors.AccentBorderIndigo, RoundedCornerShape(14.dp))
+            .padding(10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = LufashColors.InkPrimary,
+        )
+        if (item != null) {
+            LocalUriImage(
+                uriString = item.uriString,
+                contentDescription = label,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(82.dp)
+                    .clip(RoundedCornerShape(10.dp)),
+            )
+            val meta = buildList {
+                if (item.formatLabel.isNotBlank()) add(item.formatLabel)
+                val sz = ReferenceImageManager.formatSize(item.sizeBytes)
+                if (sz.isNotBlank()) add(sz)
+            }.joinToString(" · ")
+            if (meta.isNotBlank()) {
+                Text(meta, style = MaterialTheme.typography.labelSmall, color = LufashColors.InkMuted, maxLines = 1)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                GlassGradientButton(
+                    onClick = onPick,
+                    variant = GlassButtonVariant.Subtle,
+                    minHeight = 48.dp,
+                    contentPadding = PaddingValues(horizontal = 6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Replace", maxLines = 1)
+                }
+                GlassGradientButton(
+                    onClick = onClear,
+                    variant = GlassButtonVariant.Subtle,
+                    minHeight = 48.dp,
+                    contentPadding = PaddingValues(horizontal = 6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Remove", color = LufashColors.StatusError, maxLines = 1)
+                }
+            }
+        } else {
+            GlassGradientButton(
+                onClick = onPick,
+                variant = GlassButtonVariant.Subtle,
+                fullWidth = true,
+                minHeight = 48.dp,
+            ) {
+                Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
+                Text("Select")
             }
         }
     }

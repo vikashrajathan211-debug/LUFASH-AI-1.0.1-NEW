@@ -1,0 +1,163 @@
+package com.lufash.ai.filmstudio.model
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class WebsiteIntegrationMethod(val label: String) {
+    AUTHORIZED_WEB_SESSION("Authorized Website Session"),
+    NATIVE_OFFICIAL_API("Native Official Integration"),
+    EXTERNAL_BROWSER_ONLY("External Browser Required"),
+}
+
+@Serializable
+enum class WebsiteAuthVerificationState(val label: String) {
+    UNVERIFIED_LOGIN_REQUIRED("Authorization Required"),
+    PUBLIC_SCAN_ONLY("Public Scan Complete — Sign In to Verify"),
+    SESSION_AUTHORIZED("Account Session Verified"),
+    BLOCKED_BY_SITE("Automated Scanning Blocked"),
+    AUTH_EXPIRED("Authentication Expired"),
+}
+
+@Serializable
+enum class FeatureSupportStatus(val label: String) {
+    VERIFIED_SUPPORTED("Verified"),
+    REQUIRES_LOGIN_SESSION("Needs Sign-In"),
+    NOT_DETECTED("Not Exposed Publicly"),
+    UNSUPPORTED("Unsupported"),
+}
+
+@Serializable
+enum class WebsiteFeatureCategory(val label: String) {
+    VIDEO_GENERATION("Video Generation"),
+    IMAGE_GENERATION("Image Generation"),
+    REFERENCE_UPLOAD("Reference Images"),
+    KEYFRAMES("First & Last Frame"),
+    PROMPT_CONTROLS("Prompt & Settings"),
+    MODELS("AI Models"),
+    PROJECTS_HISTORY("Projects & Downloads"),
+    ACCOUNT("Account & Dashboard"),
+}
+
+@Serializable
+enum class WebsiteScanErrorType(val title: String) {
+    NO_INTERNET("No Internet Connection"),
+    WEBSITE_UNAVAILABLE("Website Unavailable"),
+    INVALID_URL("Invalid Website URL"),
+    UNSUPPORTED_WEBSITE("Unsupported Website"),
+    LOGIN_REQUIRED("Login Required"),
+    INVALID_USERNAME("Invalid Website Username"),
+    AUTH_EXPIRED("Authentication Expired"),
+    SCANNING_BLOCKED("Website Blocks Scanning"),
+    UNSUPPORTED_FEATURE("Unsupported Feature"),
+    UPLOAD_FAILURE("Upload Failure"),
+    GENERATION_FAILURE("Generation Failure"),
+    SERVER_TIMEOUT("Server Timeout"),
+}
+
+@Serializable
+data class DetectedWebsiteFeature(
+    val id: String,
+    val title: String,
+    val category: WebsiteFeatureCategory,
+    val status: FeatureSupportStatus,
+    val detail: String,
+    val integrationMethod: WebsiteIntegrationMethod = WebsiteIntegrationMethod.AUTHORIZED_WEB_SESSION,
+)
+
+@Serializable
+data class WebsiteModelCapability(
+    val id: String,
+    val name: String,
+    val isVerifiedFromPublicSpec: Boolean = false,
+    val maxReferenceImages: Int? = null, // null = dynamically governed by connected website
+    val supportedImageFormats: List<String> = emptyList(),
+    val maxFileSizeMb: Int? = null,
+    val supportedDurationsSeconds: List<Int> = emptyList(),
+    val supportedResolutions: List<String> = emptyList(),
+    val supportedAspectRatios: List<String> = emptyList(),
+    val supportsFirstFrame: Boolean? = null,
+    val supportsLastFrame: Boolean? = null,
+    val supportsImageToVideo: Boolean? = null,
+    val supportsTextToVideo: Boolean? = null,
+    val notes: String = "",
+)
+
+@Serializable
+data class WebsiteScanDiff(
+    val comparedAgainstMillis: Long,
+    val addedFeatures: List<String> = emptyList(),
+    val removedFeatures: List<String> = emptyList(),
+    val changedFeatures: List<String> = emptyList(),
+    val addedModels: List<String> = emptyList(),
+    val removedModels: List<String> = emptyList(),
+    val referenceLimitChanged: String? = null,
+) {
+    val hasChanges: Boolean
+        get() = addedFeatures.isNotEmpty() ||
+            removedFeatures.isNotEmpty() ||
+            changedFeatures.isNotEmpty() ||
+            addedModels.isNotEmpty() ||
+            removedModels.isNotEmpty() ||
+            !referenceLimitChanged.isNullOrBlank()
+}
+
+@Serializable
+data class WebsiteCompatibilityReport(
+    val websiteUrl: String,
+    val resolvedUrl: String,
+    val host: String,
+    val websiteName: String,
+    val websiteDescription: String = "",
+    val redirectChain: List<String> = emptyList(),
+    val httpStatusCode: Int = 0,
+    val publicScanAllowed: Boolean = false,
+    val embedsInWebViewAllowed: Boolean = true,
+    val authRequired: Boolean = true,
+    val botProtectionDetected: Boolean = false,
+    val integrationMethod: WebsiteIntegrationMethod = WebsiteIntegrationMethod.AUTHORIZED_WEB_SESSION,
+    val authVerificationState: WebsiteAuthVerificationState = WebsiteAuthVerificationState.UNVERIFIED_LOGIN_REQUIRED,
+    val publicPagesFound: List<String> = emptyList(),
+    val documentationUrls: List<String> = emptyList(),
+    val openApiSpecUrl: String = "",
+    val features: List<DetectedWebsiteFeature> = emptyList(),
+    val models: List<WebsiteModelCapability> = emptyList(),
+    val unsupportedReasons: List<String> = emptyList(),
+    val referenceImageLimitSummary: String = "Determined after sign-in on connected website",
+    val supportedImageFormats: List<String> = listOf("JPEG", "JPG", "PNG", "WebP"),
+    val scanTimestampMillis: Long = System.currentTimeMillis(),
+    val scanSummary: String = "",
+) {
+    val verifiedFeatureCount: Int
+        get() = features.count { it.status == FeatureSupportStatus.VERIFIED_SUPPORTED }
+
+    val loginRequiredFeatureCount: Int
+        get() = features.count { it.status == FeatureSupportStatus.REQUIRES_LOGIN_SESSION }
+
+    val unsupportedFeatureCount: Int
+        get() = features.count { it.status == FeatureSupportStatus.UNSUPPORTED || it.status == FeatureSupportStatus.NOT_DETECTED }
+}
+
+/**
+ * Saved website connection record.
+ * IMPORTANT: `username` MUST ALWAYS preserve exact spelling and uppercase/lowercase characters.
+ */
+@Serializable
+data class WebsiteConnectionRecord(
+    val websiteUrl: String,
+    val resolvedUrl: String,
+    val host: String,
+    val websiteName: String,
+    val username: String, // Exact user-entered identity (never lowercased or altered)
+    val integrationMethod: WebsiteIntegrationMethod,
+    val authState: WebsiteAuthVerificationState,
+    val lastScanMillis: Long,
+    val latestReport: WebsiteCompatibilityReport,
+    val previousReport: WebsiteCompatibilityReport? = null,
+    val lastDiff: WebsiteScanDiff? = null,
+    val importedFeatureIds: List<String> = emptyList(),
+    val sessionVerifiedAtMillis: Long = 0L,
+    val universalProfile: UniversalWebsiteProfile? = null,
+) {
+    val isAccountVerified: Boolean
+        get() = authState == WebsiteAuthVerificationState.SESSION_AUTHORIZED
+}

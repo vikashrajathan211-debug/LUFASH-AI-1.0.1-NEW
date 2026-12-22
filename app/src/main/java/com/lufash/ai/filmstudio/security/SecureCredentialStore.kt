@@ -6,10 +6,13 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.lufash.ai.filmstudio.model.FilmStudioDownloadRecord
+import com.lufash.ai.filmstudio.model.FilmStudioImageItem
 import com.lufash.ai.filmstudio.model.FilmStudioJob
 import com.lufash.ai.filmstudio.model.FilmStudioModel
 import com.lufash.ai.filmstudio.model.FilmStudioProjectItem
+import com.lufash.ai.filmstudio.model.LiveProcessingJob
 import com.lufash.ai.filmstudio.model.ProviderConnection
+import com.lufash.ai.filmstudio.model.WebsiteConnectionRecord
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.security.KeyStore
@@ -110,6 +113,14 @@ class SecureCredentialStore(context: Context) {
 
     fun loadJobsHistory(): List<FilmStudioJob> = decodeList(KEY_JOBS)
 
+    fun saveLiveJobs(jobs: List<LiveProcessingJob>) {
+        runCatching {
+            prefs.edit().putString(KEY_LIVE_JOBS, json.encodeToString(jobs.take(25))).apply()
+        }
+    }
+
+    fun loadLiveJobs(): List<LiveProcessingJob> = decodeList(KEY_LIVE_JOBS)
+
     fun saveProjectLibrary(items: List<FilmStudioProjectItem>) {
         runCatching {
             prefs.edit().putString(KEY_PROJECTS, json.encodeToString(items.take(100))).apply()
@@ -126,11 +137,67 @@ class SecureCredentialStore(context: Context) {
 
     fun loadDownloadHistory(): List<FilmStudioDownloadRecord> = decodeList(KEY_DOWNLOADS)
 
+    fun saveWebsiteConnectionRecord(record: WebsiteConnectionRecord) {
+        runCatching {
+            prefs.edit().putString(KEY_WEBSITE_RECORD, json.encodeToString(record)).apply()
+        }
+    }
+
+    fun loadWebsiteConnectionRecord(): WebsiteConnectionRecord? {
+        val raw = prefs.getString(KEY_WEBSITE_RECORD, null) ?: return null
+        return runCatching { json.decodeFromString<WebsiteConnectionRecord>(raw) }.getOrNull()
+    }
+
+    fun saveReferenceImagesDraft(items: List<FilmStudioImageItem>) {
+        runCatching {
+            prefs.edit().putString(KEY_DRAFT_REFS, json.encodeToString(items)).apply()
+        }
+    }
+
+    fun loadReferenceImagesDraft(): List<FilmStudioImageItem> = decodeList(KEY_DRAFT_REFS)
+
+    fun saveFirstFrameDraft(item: FilmStudioImageItem?) {
+        val editor = prefs.edit()
+        if (item != null) {
+            runCatching { editor.putString(KEY_DRAFT_FIRST_FRAME, json.encodeToString(item)) }
+        } else {
+            editor.remove(KEY_DRAFT_FIRST_FRAME)
+        }
+        editor.apply()
+    }
+
+    fun loadFirstFrameDraft(): FilmStudioImageItem? {
+        val raw = prefs.getString(KEY_DRAFT_FIRST_FRAME, null) ?: return null
+        return runCatching { json.decodeFromString<FilmStudioImageItem>(raw) }.getOrNull()
+    }
+
+    fun saveLastFrameDraft(item: FilmStudioImageItem?) {
+        val editor = prefs.edit()
+        if (item != null) {
+            runCatching { editor.putString(KEY_DRAFT_LAST_FRAME, json.encodeToString(item)) }
+        } else {
+            editor.remove(KEY_DRAFT_LAST_FRAME)
+        }
+        editor.apply()
+    }
+
+    fun loadLastFrameDraft(): FilmStudioImageItem? {
+        val raw = prefs.getString(KEY_DRAFT_LAST_FRAME, null) ?: return null
+        return runCatching { json.decodeFromString<FilmStudioImageItem>(raw) }.getOrNull()
+    }
+
+    fun saveDraftPrompt(prompt: String) {
+        prefs.edit().putString(KEY_DRAFT_PROMPT, prompt).apply()
+    }
+
+    fun loadDraftPrompt(): String = prefs.getString(KEY_DRAFT_PROMPT, "").orEmpty()
+
     fun clearConnectionAndSecret() {
         prefs.edit()
             .remove(KEY_ENC_API_KEY)
             .remove(KEY_ENC_API_IV)
             .remove(KEY_CONNECTION)
+            .remove(KEY_WEBSITE_RECORD)
             .remove(KEY_MODELS)
             .apply()
     }
@@ -148,8 +215,14 @@ class SecureCredentialStore(context: Context) {
         const val KEY_ENC_API_KEY = "enc_provider_api_key"
         const val KEY_ENC_API_IV = "enc_provider_api_iv"
         const val KEY_CONNECTION = "connection_meta"
+        const val KEY_WEBSITE_RECORD = "website_connection_record_v2"
+        const val KEY_DRAFT_REFS = "draft_reference_images_v2"
+        const val KEY_DRAFT_FIRST_FRAME = "draft_first_frame_v2"
+        const val KEY_DRAFT_LAST_FRAME = "draft_last_frame_v2"
+        const val KEY_DRAFT_PROMPT = "draft_prompt_v2"
         const val KEY_MODELS = "discovered_models"
         const val KEY_JOBS = "jobs_history"
+        const val KEY_LIVE_JOBS = "live_processing_jobs_v1"
         const val KEY_PROJECTS = "project_library"
         const val KEY_DOWNLOADS = "download_history"
     }

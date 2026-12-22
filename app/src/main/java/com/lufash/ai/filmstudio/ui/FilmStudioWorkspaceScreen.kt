@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lufash.ai.R
 import com.lufash.ai.filmstudio.model.ConnectionHealth
 import com.lufash.ai.filmstudio.model.FilmStudioImageItem
@@ -88,6 +89,7 @@ fun FilmStudioWorkspaceScreen(
 ) {
     val selectedModel = state.selectedModel
     val maxRefs = selectedModel?.maxReferenceImages ?: 0
+    val liveTickMillis by viewModel.liveTickMillis.collectAsStateWithLifecycle()
 
     val pickFirstFrame = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) viewModel.setFirstFrame(uri)
@@ -167,73 +169,15 @@ fun FilmStudioWorkspaceScreen(
                     .padding(horizontal = 16.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                // Active Remote Job Card (real status polling)
-                val activeJob = state.activeJob
-                if (activeJob != null) {
-                    GlassCard(variant = GlassCardVariant.Active, contentPadding = PaddingValues(16.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = LufashColors.AccentViolet,
-                                )
-                                Text(
-                                    text = activeJob.modelName,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = LufashColors.InkPrimary,
-                                )
-                            }
-                            StatusBadge(text = activeJob.status.name, tone = BadgeTone.Info, showDot = true)
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        if (activeJob.remoteJobId.isNotBlank()) {
-                            Text(
-                                text = "Job ID: ${activeJob.remoteJobId}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LufashColors.InkMuted,
-                            )
-                        }
-                        Text(
-                            text = activeJob.statusDetail.ifBlank { "Waiting on provider…" },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = LufashColors.InkSecondary,
-                        )
-                        val pct = activeJob.providerProgressPercent
-                        if (pct != null) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            LinearProgressIndicator(
-                                progress = { (pct / 100f).coerceIn(0f, 1f) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp),
-                                color = LufashColors.AccentViolet,
-                                trackColor = LufashColors.SlateBorder,
-                            )
-                            Text(
-                                text = "$pct% reported by provider",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LufashColors.AccentViolet,
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        GlassGradientButton(
-                            onClick = { viewModel.cancelActiveJobPolling() },
-                            variant = GlassButtonVariant.Subtle,
-                            modifier = Modifier.testTag("film_cancel_polling_button"),
-                        ) {
-                            Icon(Icons.Filled.Cancel, contentDescription = null, tint = LufashColors.StatusError, modifier = Modifier.size(16.dp))
-                            Text("Stop Watching Job", color = LufashColors.StatusError)
-                        }
-                    }
-                }
+                // Live Multi-Job Processing Monitor (real-time timers, progress, cancel & retry)
+                LiveProcessingPanel(
+                    jobs = state.liveJobs,
+                    liveTickMillis = liveTickMillis,
+                    onCancelJob = { viewModel.cancelLiveJob(it) },
+                    onResumePolling = { viewModel.resumeJobPolling(it) },
+                    onOpenCompleted = { viewModel.openCompletedLiveJob(it) },
+                    onDismissJob = { viewModel.dismissLiveJob(it) },
+                )
 
                 // 6. AVAILABLE AI VIDEO MODELS
                 SectionHeader("AVAILABLE AI VIDEO MODELS", "${state.models.size} authorized")
@@ -585,10 +529,14 @@ fun FilmStudioWorkspaceScreen(
     if (state.showConnectionSheet) {
         ConnectionManagementModal(
             connection = state.connection,
+            connectedUsername = state.websiteRecord?.username.orEmpty(),
+            integrationMode = state.websiteRecord?.integrationMethod?.label.orEmpty(),
             onDismiss = { viewModel.toggleConnectionSheet(false) },
-            onReconnect = { viewModel.reconnectSavedConnection() },
+            onReconnect = { viewModel.rescanWebsite() },
+            onOpenWebsite = if (state.websiteRecord != null) {
+                { viewModel.openConnectedWebsite() }
+            } else null,
             onChangeWebsite = { viewModel.openChangeWebsite() },
-            onUpdateApiKey = { viewModel.openChangeWebsite() },
             onDisconnect = {
                 viewModel.toggleConnectionSheet(false)
                 showDisconnectConfirm = true
@@ -600,7 +548,7 @@ fun FilmStudioWorkspaceScreen(
         val provider = state.connection?.providerName ?: "Provider"
         com.lufash.ai.ui.components.DisconnectConfirmDialog(
             targetName = provider,
-            detailText = "Disconnecting will remove the saved connection to $provider and wipe its encrypted API key from Android Keystore. You can reconnect anytime.",
+            detailText = "Disconnecting will remove the saved connection to $provider and clear its in-app browser session cookies. You can reconnect anytime.",
             onConfirm = {
                 showDisconnectConfirm = false
                 viewModel.disconnect()
