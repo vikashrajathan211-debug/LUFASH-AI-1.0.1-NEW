@@ -1,8 +1,13 @@
 package com.lufash.ai.filmstudio.ui
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -78,12 +83,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lufash.ai.R
+import com.lufash.ai.filmstudio.model.ConnectionVerificationSnapshot
 import com.lufash.ai.filmstudio.model.ConnectionWizardStep
 import com.lufash.ai.filmstudio.model.FilmStudioUiState
 import com.lufash.ai.filmstudio.model.IntegrationReadinessReport
 import com.lufash.ai.filmstudio.model.ModelAvailabilityState
+import com.lufash.ai.filmstudio.model.ReadinessItem
 import com.lufash.ai.filmstudio.model.RegisteredModelFamily
 import com.lufash.ai.filmstudio.model.ScanStageStatus
+import com.lufash.ai.filmstudio.model.SixStageStatus
+import com.lufash.ai.filmstudio.model.VerificationStatus
 import com.lufash.ai.filmstudio.network.RealTimeJobTracker
 import com.lufash.ai.filmstudio.viewmodel.FilmStudioViewModel
 import com.lufash.ai.network.NetworkTransportType
@@ -369,6 +378,28 @@ private fun StepWebsiteDetails(
             )
         }
     }
+    val openDocumentVideoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importGeneratedVideo(
+                uri = uri,
+                durationSeconds = state.selectedDuration,
+                resolution = state.selectedResolution,
+                aspectRatio = state.selectedAspectRatio,
+                prompt = state.mainPrompt,
+            )
+        }
+    }
+    val requestNotifPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.runConnectionVerification()
+        viewModel.showToast(
+            if (granted) "Notification permission granted."
+            else "Notification permission denied — you can enable it in Android Settings."
+        )
+    }
 
     if (state.managedWebsites.isNotEmpty()) {
         GlassCard(contentPadding = PaddingValues(16.dp)) {
@@ -579,15 +610,64 @@ private fun StepWebsiteDetails(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
                 )
             },
+            enabled = !state.isImportingVideo,
             variant = GlassButtonVariant.Subtle,
             fullWidth = true,
             minHeight = 48.dp,
             modifier = Modifier.testTag("manager_import_video_button"),
         ) {
+            if (state.isImportingVideo) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = LufashColors.GlassWhite)
+                Text("VERIFYING VIDEO…")
+            } else {
+                Icon(Icons.Filled.VideoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text("IMPORT FROM PHOTO PICKER")
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        GlassGradientButton(
+            onClick = { openDocumentVideoLauncher.launch(arrayOf("video/*")) },
+            enabled = !state.isImportingVideo,
+            variant = GlassButtonVariant.Subtle,
+            fullWidth = true,
+            minHeight = 48.dp,
+            modifier = Modifier.testTag("manager_open_document_video_button"),
+        ) {
             Icon(Icons.Filled.VideoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-            Text("IMPORT GENERATED VIDEO")
+            Text("IMPORT FROM FILES (VIDEO)")
+        }
+
+        if (!state.videoImportError.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            ErrorBanner(title = "Video Verification Failed", message = state.videoImportError)
+        } else if (!state.videoImportMessage.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(LufashColors.StatusSuccessBg)
+                    .border(1.dp, LufashColors.StatusSuccessBorder, RoundedCornerShape(12.dp))
+                    .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = LufashColors.StatusSuccess, modifier = Modifier.size(18.dp))
+                Text(state.videoImportMessage, style = MaterialTheme.typography.bodySmall, color = LufashColors.StatusSuccess)
+            }
         }
     }
+
+    ConnectionVerificationCard(
+        snapshot = state.connectionVerification,
+        onVerify = { viewModel.runConnectionVerification() },
+        onRequestNotificationPermission = {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                requestNotifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        },
+    )
 }
 
 @Composable
@@ -839,6 +919,17 @@ private fun StepDeepScannerAndReport(
         }
     }
 
+    // Live Scan & Auto-Update Controls Card
+    LiveScanStatusCard(
+        state = state,
+        onScanNow = { viewModel.connectAndScan(moveToScanScreen = true) },
+        onRefreshModels = { viewModel.rescanModels() },
+        onRefreshModelSettings = { viewModel.refreshModelSettings() },
+    )
+
+    // Separated 6-Stage Status Card
+    SixStageStatusCard(sixStage = state.sixStageStatus)
+
     // Integration Readiness Report & Action Controls
     state.websiteRecord?.let { record ->
         record.readinessReport?.let { readiness ->
@@ -908,6 +999,256 @@ private fun StepDeepScannerAndReport(
     }
 }
 
+private fun verificationBadgeTone(status: VerificationStatus): BadgeTone = when (status) {
+    VerificationStatus.VERIFIED -> BadgeTone.Success
+    VerificationStatus.NOT_VERIFIED -> BadgeTone.Neutral
+    VerificationStatus.CONNECTION_FAILED -> BadgeTone.Error
+    VerificationStatus.PERMISSION_REQUIRED -> BadgeTone.Warning
+    VerificationStatus.EXTERNAL_BROWSER_REQUIRED -> BadgeTone.Info
+    VerificationStatus.PROVIDER_UNAVAILABLE -> BadgeTone.Warning
+}
+
+private fun formatTimestamp(millis: Long): String {
+    if (millis <= 0L) return "Never"
+    return runCatching {
+        SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(millis))
+    }.getOrDefault("Unknown")
+}
+
+@Composable
+private fun ConnectionVerificationCard(
+    snapshot: ConnectionVerificationSnapshot,
+    onVerify: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
+) {
+    GlassCard(
+        contentPadding = PaddingValues(16.dp),
+        modifier = Modifier.testTag("connection_verification_card"),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Connection Verification",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = LufashColors.InkPrimary,
+            )
+            if (snapshot.checkedAtMillis > 0L) {
+                Text(
+                    text = formatTimestamp(snapshot.checkedAtMillis),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = LufashColors.InkMuted,
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = "Website accessibility is verified separately from AI generation connectivity.",
+            style = MaterialTheme.typography.labelSmall,
+            color = LufashColors.InkMuted,
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            VerificationRow("Internet Connectivity", snapshot.internetStatus, snapshot.internetDetail)
+            val siteDetail = if (snapshot.websiteHttpCode > 0) {
+                "${snapshot.websiteDetail} (HTTP ${snapshot.websiteHttpCode}, ${snapshot.websiteLatencyMs}ms)"
+            } else {
+                snapshot.websiteDetail
+            }
+            VerificationRow("Website Reachable", snapshot.websiteStatus, siteDetail)
+            VerificationRow("External Browser Launch", snapshot.externalBrowserStatus, snapshot.externalBrowserDetail)
+            VerificationRow("Android Intent Handling", snapshot.intentHandlingStatus, snapshot.intentHandlingDetail)
+            VerificationRow("Video Document Picker", snapshot.documentPickerStatus, snapshot.documentPickerDetail)
+            VerificationRow("Notification Permission", snapshot.notificationPermissionStatus, snapshot.notificationPermissionDetail)
+            VerificationRow("Website Sign-In", snapshot.signInStatus, snapshot.signInDetail)
+            VerificationRow("AI Generation Connectivity", snapshot.generationConnectivityStatus, snapshot.generationConnectivityDetail)
+        }
+        if (snapshot.notificationPermissionStatus == VerificationStatus.PERMISSION_REQUIRED &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        ) {
+            Spacer(modifier = Modifier.height(10.dp))
+            GlassGradientButton(
+                onClick = onRequestNotificationPermission,
+                variant = GlassButtonVariant.Subtle,
+                fullWidth = true,
+                minHeight = 48.dp,
+                modifier = Modifier.testTag("grant_notification_permission_button"),
+            ) {
+                Text("GRANT NOTIFICATION PERMISSION")
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        GlassGradientButton(
+            onClick = onVerify,
+            enabled = !snapshot.isChecking,
+            fullWidth = true,
+            minHeight = 48.dp,
+            modifier = Modifier.testTag("verify_connection_button"),
+        ) {
+            if (snapshot.isChecking) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = LufashColors.GlassWhite)
+                Text("VERIFYING…")
+            } else {
+                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Text("VERIFY CONNECTION")
+            }
+        }
+    }
+}
+
+@Composable
+private fun VerificationRow(label: String, status: VerificationStatus, detail: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(LufashColors.GlassPearl.copy(alpha = 0.55f))
+            .border(1.dp, LufashColors.SlateBorder, RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                color = LufashColors.InkPrimary,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            StatusBadge(text = status.label, tone = verificationBadgeTone(status))
+        }
+        if (detail.isNotBlank()) {
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.labelSmall,
+                color = LufashColors.InkMuted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LiveScanStatusCard(
+    state: FilmStudioUiState,
+    onScanNow: () -> Unit,
+    onRefreshModels: () -> Unit,
+    onRefreshModelSettings: () -> Unit,
+) {
+    GlassCard(
+        contentPadding = PaddingValues(16.dp),
+        modifier = Modifier.testTag("live_scan_status_card"),
+    ) {
+        Text(
+            text = "Live Scan & Model Sync",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+            color = LufashColors.InkPrimary,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            StatusTextRow("Last Scan Status", state.lastScanStatus)
+            StatusTextRow("Last Successful Scan", formatTimestamp(state.lastSuccessfulScanMillis))
+            StatusTextRow("Model Discovery", state.modelDiscoveryStatus)
+            StatusTextRow("Feature Discovery", state.featureDiscoveryStatus)
+        }
+        if (state.scanLimitation.isNotBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = state.scanLimitation,
+                style = MaterialTheme.typography.labelSmall,
+                color = LufashColors.StatusWarning,
+            )
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            GlassGradientButton(
+                onClick = onScanNow,
+                enabled = !state.isScanning,
+                minHeight = 48.dp,
+                modifier = Modifier.testTag("scan_now_button"),
+            ) {
+                Text("Scan Now")
+            }
+            GlassGradientButton(
+                onClick = onRefreshModels,
+                enabled = !state.isScanning,
+                variant = GlassButtonVariant.Subtle,
+                minHeight = 48.dp,
+                modifier = Modifier.testTag("refresh_models_button"),
+            ) {
+                Text("Refresh Models")
+            }
+            GlassGradientButton(
+                onClick = onRefreshModelSettings,
+                enabled = !state.isScanning,
+                variant = GlassButtonVariant.Subtle,
+                minHeight = 48.dp,
+                modifier = Modifier.testTag("refresh_model_settings_button"),
+            ) {
+                Text("Refresh Settings")
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusTextRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = LufashColors.InkMuted,
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = LufashColors.InkPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun SixStageStatusCard(sixStage: SixStageStatus) {
+    GlassCard(
+        contentPadding = PaddingValues(16.dp),
+        modifier = Modifier.testTag("six_stage_status_card"),
+    ) {
+        Text(
+            text = "6-Stage Integration Status",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+            color = LufashColors.InkPrimary,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            sixStage.asList().forEach { item ->
+                VerificationRow(
+                    label = "${item.stageNumber}. ${item.title}",
+                    status = item.status,
+                    detail = item.detail,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun IntegrationReadinessCard(
     websiteName: String,
@@ -926,38 +1267,60 @@ private fun IntegrationReadinessCard(
             color = LufashColors.InkPrimary,
         )
         Text(
-            text = "$websiteName · Account: $username",
+            text = if (username.isNotBlank()) "$websiteName · Account: $username" else websiteName,
             style = MaterialTheme.typography.labelSmall,
             color = LufashColors.InkMuted,
         )
         Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = readiness.readinessSummary,
-            style = MaterialTheme.typography.bodySmall,
-            color = if (hasAuthorizedSession) LufashColors.StatusSuccess else LufashColors.InkSecondary,
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            CapabilityRow("Native UI Only (No WebView)", true)
-            CapabilityRow("External Browser Sign-In", true)
-            CapabilityRow("Video Import & Playback", true)
-            CapabilityRow("Android Notifications", readiness.notificationsSupported)
+        if (readiness.readinessSummary.isNotBlank()) {
+            Text(
+                text = readiness.readinessSummary,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (hasAuthorizedSession) LufashColors.StatusSuccess else LufashColors.InkSecondary,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
         }
-    }
-}
-
-@Composable
-private fun CapabilityRow(label: String, supported: Boolean) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = LufashColors.InkPrimary)
-        StatusBadge(
-            text = if (supported) "SUPPORTED" else "UNAVAILABLE",
-            tone = if (supported) BadgeTone.Success else BadgeTone.Neutral,
-        )
+        val items: List<ReadinessItem> = if (readiness.items.isNotEmpty()) {
+            readiness.items
+        } else {
+            listOf(
+                ReadinessItem(
+                    key = "native_ui",
+                    label = "Native UI (No WebView)",
+                    status = VerificationStatus.VERIFIED,
+                    detail = "All screens render natively in Jetpack Compose.",
+                ),
+                ReadinessItem(
+                    key = "external_browser",
+                    label = "External Browser Sign-In",
+                    status = VerificationStatus.EXTERNAL_BROWSER_REQUIRED,
+                    detail = "Run Verify Connection to check installed browser.",
+                ),
+                ReadinessItem(
+                    key = "video_import",
+                    label = "Video Import & Playback",
+                    status = VerificationStatus.NOT_VERIFIED,
+                    detail = "Run Verify Connection to check Document Picker.",
+                ),
+                ReadinessItem(
+                    key = "notifications",
+                    label = "Android Notifications",
+                    status = if (readiness.notificationsSupported) VerificationStatus.VERIFIED else VerificationStatus.PERMISSION_REQUIRED,
+                    detail = if (readiness.notificationsSupported) "Permission granted." else "Grant notification permission when needed.",
+                ),
+                ReadinessItem(
+                    key = "generation",
+                    label = "Native AI Generation",
+                    status = if (hasAuthorizedSession) VerificationStatus.VERIFIED else VerificationStatus.PROVIDER_UNAVAILABLE,
+                    detail = if (hasAuthorizedSession) "Authorized session active." else "No authorized native generation mechanism connected.",
+                ),
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items.forEach { item ->
+                VerificationRow(label = item.label, status = item.status, detail = item.detail)
+            }
+        }
     }
 }
 
@@ -999,6 +1362,7 @@ private fun ModelFamilyRegistryCard(registry: List<RegisteredModelFamily>) {
             registry.forEach { family ->
                 val tone = when (family.availability) {
                     ModelAvailabilityState.AVAILABLE_VERIFIED -> BadgeTone.Success
+                    ModelAvailabilityState.NOT_VERIFIED -> BadgeTone.Warning
                     ModelAvailabilityState.UPGRADE_REQUIRED -> BadgeTone.Warning
                     ModelAvailabilityState.IMAGE_ONLY_NOT_VIDEO -> BadgeTone.Info
                     ModelAvailabilityState.UNAVAILABLE_ON_PROVIDER -> BadgeTone.Neutral

@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -55,7 +54,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -108,7 +106,6 @@ fun MainPlatformSelector(
     onOpenConnectedWebsite: (() -> Unit)? = null,
 ) {
     val bubble = LocalBubbleFeedback.current
-    val context = LocalContext.current
     val onlineState by filmViewModel.onlineConnectionState.collectAsStateWithLifecycle()
     val connectivity by filmViewModel.connectivitySnapshot.collectAsStateWithLifecycle()
     var expanded by remember { mutableStateOf(false) }
@@ -189,9 +186,8 @@ fun MainPlatformSelector(
                 val badgeText = when {
                     !connectivity.hasInternet -> "NO INTERNET"
                     selectedPlatform == MainPlatformOption.CONNECT_WEBSITE -> when {
-                        filmState.hasAuthorizedExecutionSession -> "AUTHORIZED"
-                        filmState.isAccountVerified -> "VERIFIED"
-                        filmState.websiteRecord != null -> "SCANNED"
+                        filmState.hasAuthorizedExecutionSession -> "GEN READY"
+                        filmState.websiteRecord != null -> "GEN N/A"
                         else -> "CONNECT"
                     }
                     selectedPlatform == MainPlatformOption.MOBILE -> if (deviceReport?.vulkanSupported == true) "CHECKED" else "ONLINE"
@@ -199,8 +195,8 @@ fun MainPlatformSelector(
                 }
                 val badgeTone = when {
                     !connectivity.hasInternet -> BadgeTone.Error
-                    selectedPlatform == MainPlatformOption.CONNECT_WEBSITE && (filmState.hasAuthorizedExecutionSession || filmState.isAccountVerified) -> BadgeTone.Success
-                    selectedPlatform == MainPlatformOption.CONNECT_WEBSITE && filmState.websiteRecord != null -> BadgeTone.Info
+                    selectedPlatform == MainPlatformOption.CONNECT_WEBSITE && filmState.hasAuthorizedExecutionSession -> BadgeTone.Success
+                    selectedPlatform == MainPlatformOption.CONNECT_WEBSITE && filmState.websiteRecord != null -> BadgeTone.Warning
                     selectedPlatform == MainPlatformOption.MOBILE -> BadgeTone.Info
                     else -> BadgeTone.Warning
                 }
@@ -397,12 +393,29 @@ fun MainPlatformSelector(
                                     color = LufashColors.StatusSuccess,
                                 )
                             }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                StatusBadge(
+                                    text = if (record.latestReport.httpStatusCode in 200..399) "Site Reachable" else "Site Not Verified",
+                                    tone = if (record.latestReport.httpStatusCode in 200..399) BadgeTone.Success else BadgeTone.Neutral,
+                                )
+                                StatusBadge(
+                                    text = "Models: ${filmState.models.size}",
+                                    tone = if (filmState.models.isNotEmpty()) BadgeTone.Info else BadgeTone.Neutral,
+                                )
+                                StatusBadge(
+                                    text = if (filmState.hasAuthorizedExecutionSession) "Gen: Ready" else "Gen: Unavailable",
+                                    tone = if (filmState.hasAuthorizedExecutionSession) BadgeTone.Success else BadgeTone.Warning,
+                                )
+                            }
                             if (filmState.models.isNotEmpty()) {
                                 Text(
                                     text = if (filmState.hasAuthorizedExecutionSession) {
                                         "${filmState.models.size} Live Authorized Model(s)"
                                     } else {
-                                        "${filmState.models.size} Model Spec(s) Discovered"
+                                        "${filmState.models.size} Discovered Model(s) — Not Verified for generation"
                                     },
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = LufashColors.InkSecondary,
@@ -426,6 +439,11 @@ fun MainPlatformSelector(
                                     filmState.filteredModels.forEach { model ->
                                         val isModelSelected = model.id == filmState.selectedModel?.id
                                         val mShape = RoundedCornerShape(12.dp)
+                                        val detailLine = if (!model.featureInfoAvailable) {
+                                            "${model.availabilityStatus} · Feature information unavailable"
+                                        } else {
+                                            "${model.resolvedCategory} · ${model.availabilityStatus}"
+                                        }
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -460,7 +478,7 @@ fun MainPlatformSelector(
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
                                                 Text(
-                                                    text = "${model.resolvedCategory} · ${model.availabilityStatus}",
+                                                    text = detailLine,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = LufashColors.InkMuted,
                                                     maxLines = 1,
@@ -480,29 +498,51 @@ fun MainPlatformSelector(
                                 }
                             } else {
                                 Text(
-                                    text = "Open ${record.websiteName} in your external browser to sign in manually and generate videos, then import the result into Lufash AI.",
+                                    text = filmState.scanLimitation.ifBlank {
+                                        "No public video models discovered yet. Tap Scan Now to inspect accessible public pages."
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = LufashColors.InkSecondary,
                                 )
-                            }
-                            if (!filmState.hasAuthorizedExecutionSession) {
-                                GlassGradientButton(
-                                    onClick = { filmViewModel.openWebsiteInExternalBrowser(context, record.resolvedUrl) },
-                                    fullWidth = true,
-                                    minHeight = 48.dp,
-                                    modifier = Modifier.testTag("inline_open_external_website_button"),
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Text("Open Website")
-                                }
                             }
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
+                                GlassGradientButton(
+                                    onClick = { filmViewModel.connectAndScan(moveToScanScreen = false) },
+                                    enabled = !filmState.isScanning,
+                                    minHeight = 48.dp,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("inline_scan_now_button"),
+                                ) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Text(if (filmState.isScanning) "Scanning…" else "Scan Now")
+                                }
+                                GlassGradientButton(
+                                    onClick = { filmViewModel.rescanModels() },
+                                    enabled = !filmState.isScanning,
+                                    variant = GlassButtonVariant.Subtle,
+                                    minHeight = 48.dp,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("inline_refresh_models_button"),
+                                ) {
+                                    Text("Refresh Models")
+                                }
+                                GlassGradientButton(
+                                    onClick = { onOpenWebsiteConnectionScreen?.invoke() ?: onOpenManageConnection() },
+                                    variant = GlassButtonVariant.Subtle,
+                                    minHeight = 48.dp,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("inline_website_manager_button"),
+                                ) {
+                                    Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Text("Website Manager")
+                                }
                                 if (onOpenConnectedWebsite != null) {
                                     GlassGradientButton(
                                         onClick = onOpenConnectedWebsite,
+                                        variant = GlassButtonVariant.Subtle,
                                         minHeight = 48.dp,
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                         modifier = Modifier.testTag("inline_open_studio_button"),
@@ -510,34 +550,6 @@ fun MainPlatformSelector(
                                         Icon(Icons.Filled.MovieCreation, contentDescription = null, modifier = Modifier.size(15.dp))
                                         Text("Open Studio")
                                     }
-                                } else {
-                                    GlassGradientButton(
-                                        onClick = { onOpenWebsiteConnectionScreen?.invoke() ?: onOpenManageConnection() },
-                                        minHeight = 48.dp,
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                        modifier = Modifier.testTag("inline_open_scanner_button"),
-                                    ) {
-                                        Icon(Icons.Filled.Language, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Text("Scanner")
-                                    }
-                                }
-                                GlassGradientButton(
-                                    onClick = { filmViewModel.rescanWebsite() },
-                                    variant = GlassButtonVariant.Subtle,
-                                    minHeight = 48.dp,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                ) {
-                                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Text("Rescan")
-                                }
-                                GlassGradientButton(
-                                    onClick = { onOpenWebsiteConnectionScreen?.invoke() ?: onOpenManageConnection() },
-                                    variant = GlassButtonVariant.Subtle,
-                                    minHeight = 48.dp,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                ) {
-                                    Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Text("Report")
                                 }
                                 GlassGradientButton(
                                     onClick = onRequestDisconnect,

@@ -34,12 +34,16 @@ import com.lufash.ai.filmstudio.model.NativeIntegrationPhase
 import com.lufash.ai.filmstudio.model.ProviderConnection
 import com.lufash.ai.filmstudio.model.ProviderType
 import com.lufash.ai.filmstudio.model.ScanStageStatus
+import com.lufash.ai.filmstudio.model.SixStageStatus
+import com.lufash.ai.filmstudio.model.StageVerificationItem
+import com.lufash.ai.filmstudio.model.VerificationStatus
 import com.lufash.ai.filmstudio.model.WebsiteAuthVerificationState
 import com.lufash.ai.filmstudio.model.WebsiteCompatibilityReport
 import com.lufash.ai.filmstudio.model.WebsiteConnectionRecord
 import com.lufash.ai.filmstudio.model.WebsiteIntegrationMethod
 import com.lufash.ai.filmstudio.model.WebsiteScanErrorType
 import com.lufash.ai.filmstudio.model.defaultScanStages
+import com.lufash.ai.filmstudio.network.ConnectionAndMediaVerifier
 import com.lufash.ai.filmstudio.network.LiveMirrorEngine
 import com.lufash.ai.filmstudio.network.McpOAuthClient
 import com.lufash.ai.filmstudio.network.McpVideoExecutionClient
@@ -194,6 +198,12 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                 liveJobs = savedLiveJobs,
                 projectLibrary = library,
                 downloadHistory = downloads,
+                sixStageStatus = savedRecord?.sixStageStatus ?: SixStageStatus(),
+                lastScanStatus = savedRecord?.lastScanStatus ?: "Not Scanned",
+                lastSuccessfulScanMillis = savedRecord?.lastSuccessfulScanMillis ?: 0L,
+                modelDiscoveryStatus = savedRecord?.modelDiscoveryStatus ?: "Not Verified",
+                featureDiscoveryStatus = savedRecord?.featureDiscoveryStatus ?: "Not Verified",
+                scanLimitation = savedRecord?.scanLimitation.orEmpty(),
             )
             if (firstModel != null) base.applyModelSelection(firstModel) else base
         }
@@ -209,6 +219,41 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
 
     fun refreshNetworkStatus() {
         connectivityMonitor.refreshNow()
+    }
+
+    fun dismissVideoImportMessages() {
+        _uiState.update { it.copy(videoImportMessage = null, videoImportError = null) }
+    }
+
+    fun runConnectionVerification() {
+        if (_uiState.value.connectionVerification.isChecking) return
+        val snap = _uiState.value
+        val targetUrl = snap.websiteRecord?.resolvedUrl?.takeIf { it.isNotBlank() }
+            ?: snap.websiteUrlInput.trim()
+        _uiState.update {
+            it.copy(connectionVerification = it.connectionVerification.copy(isChecking = true))
+        }
+        viewModelScope.launch {
+            connectivityMonitor.refreshNow()
+            val result = ConnectionAndMediaVerifier.verifyConnectionEnvironment(
+                context = getApplication(),
+                websiteUrl = targetUrl,
+                signInConfirmedByProvider = snap.isAccountVerified,
+                generationMechanismAvailable = snap.hasAuthorizedExecutionSession,
+            )
+            _uiState.update { it.copy(connectionVerification = result) }
+            val summary = when {
+                result.internetStatus != VerificationStatus.VERIFIED -> "No active internet connection."
+                targetUrl.isBlank() -> "Environment checked. Add a website URL to test reachability."
+                result.websiteStatus == VerificationStatus.VERIFIED -> "Website reachable (${result.websiteHttpCode}, ${result.websiteLatencyMs}ms)."
+                else -> "Website check failed: ${result.websiteDetail}"
+            }
+            showToast(summary)
+        }
+    }
+
+    fun refreshModelSettings() {
+        connectAndScan(moveToScanScreen = false)
     }
 
     fun showToast(message: String) {
@@ -439,8 +484,15 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
         onImported: (() -> Unit)? = null,
     ) {
         viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isImportingVideo = true,
+                    videoImportMessage = null,
+                    videoImportError = null,
+                )
+            }
             val ctx = getApplication<Application>()
-            val savedFile = withContext(Dispatchers.IO) {
+            val copyResult = withContext(Dispatchers.IO) {
                 runCatching {
                     val dir = File(ctx.filesDir, "imported_videos").apply { mkdirs() }
                     val mime = ctx.contentResolver.getType(uri).orEmpty()
@@ -452,18 +504,35 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                     val dest = File(dir, "lufash_import_${System.currentTimeMillis()}.$ext")
                     ctx.contentResolver.openInputStream(uri)?.use { input ->
                         dest.outputStream().use { output -> input.copyTo(output) }
-                    } ?: return@runCatching null
-                    dest
-                }.getOrNull()
+                    } ?: return@runCatching Pair<File?, String>(null, mime)
+                    Pair<File?, String>(dest, mime)
+                }.getOrElse { Pair<File?, String>(null, "") }
             }
+            val savedFile = copyResult.first
+            val reportedMime = copyResult.second
             if (savedFile == null || !savedFile.exists() || savedFile.length() == 0L) {
-                showToast("Could not import the selected video file.")
+                val err = "Could not read the selected video file. Please pick a valid video from your device."
+                _uiState.update { it.copy(isImportingVideo = false, videoImportError = err) }
+                showToast(err)
+                return@launch
+            }
+            val verified = withContext(Dispatchers.IO) {
+                ConnectionAndMediaVerifier.verifyImportedVideoFile(savedFile, reportedMime)
+            }
+            if (!verified.isValid) {
+                withContext(Dispatchers.IO) { runCatching { savedFile.delete() } }
+                val err = verified.errorReason.ifBlank { "Selected file is not a valid playable video." }
+                _uiState.update { it.copy(isImportingVideo = false, videoImportError = err) }
+                showToast(err)
                 return@launch
             }
             val now = System.currentTimeMillis()
             val siteName = _uiState.value.websiteRecord?.websiteName
                 ?: _uiState.value.websiteNameInput.ifBlank { "External Website" }
             val cleanPrompt = prompt.trim().ifBlank { "Imported video from $siteName" }
+            val resolvedDuration = verified.durationSeconds ?: durationSeconds
+            val resolvedResolution = verified.resolutionLabel.ifBlank { resolution }
+            val resolvedRatio = verified.aspectRatioLabel.ifBlank { aspectRatio }
             val job = FilmStudioJob(
                 localId = "import_$now",
                 providerName = siteName,
@@ -472,25 +541,29 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                 modelName = "Imported Video",
                 modeLabel = "IMPORTED",
                 prompt = cleanPrompt,
-                durationSeconds = durationSeconds,
-                resolution = resolution,
-                aspectRatio = aspectRatio,
+                durationSeconds = resolvedDuration,
+                resolution = resolvedResolution,
+                aspectRatio = resolvedRatio,
                 videoUrl = Uri.fromFile(savedFile).toString(),
                 status = FilmStudioJobStatus.COMPLETED,
-                statusDetail = "Imported into Lufash AI",
+                statusDetail = "Verified (${verified.widthPx}x${verified.heightPx}, ${verified.durationSeconds ?: 0}s)",
                 createdAtMillis = now,
                 updatedAtMillis = now,
             )
             persistJobInHistory(job)
             saveJobToLibrary(job)
+            val successMsg = "Verified & imported video (${verified.widthPx}x${verified.heightPx}, ${verified.durationSeconds ?: 0}s)."
             _uiState.update {
                 it.copy(
+                    isImportingVideo = false,
+                    videoImportMessage = successMsg,
+                    videoImportError = null,
                     resultJob = job,
                     generationError = null,
                     subRoute = FilmStudioSubRoute.RESULT,
                 )
             }
-            showToast("Video imported into Lufash AI.")
+            showToast(successMsg)
             onImported?.invoke()
         }
     }
@@ -649,6 +722,7 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                             ?: _uiState.value.liveScan.pagesAnalyzedCount.coerceAtLeast(1)
                         val modules = mergedRecord.universalProfile?.featureRegistry?.size
                             ?: _uiState.value.liveScan.modulesDiscoveredCount
+                        val resolvedRegistry = ModelRegistryEngine.resolveRegistry(mergedModels)
                         _uiState.update { cur ->
                             val base = cur.copy(
                                 isScanning = false,
@@ -657,30 +731,89 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                                 websiteRecord = mergedRecord,
                                 connection = mergedConn,
                                 models = mergedModels,
+                                modelRegistry = resolvedRegistry,
                                 selectedModelId = preservedModel?.id,
                                 selectedModelCategory = "All",
                                 showConnectionSheet = false,
+                                sixStageStatus = mergedRecord.sixStageStatus ?: cur.sixStageStatus,
+                                lastScanStatus = mergedRecord.lastScanStatus,
+                                lastSuccessfulScanMillis = mergedRecord.lastSuccessfulScanMillis
+                                    .takeIf { it > 0L } ?: cur.lastSuccessfulScanMillis,
+                                modelDiscoveryStatus = mergedRecord.modelDiscoveryStatus,
+                                featureDiscoveryStatus = mergedRecord.featureDiscoveryStatus,
+                                scanLimitation = mergedRecord.scanLimitation,
                             )
                             if (preservedModel != null) base.applyModelSelection(preservedModel) else base
                         }
-                        val workflowHint = ""
                         val syncMsg = if (mergedRecord.modelCatalogDiff?.hasChanges == true) {
                             " Catalog changes detected."
                         } else {
                             ""
                         }
                         showToast(
-                            "Scanned ${mergedRecord.websiteName}: $pages page(s), $modules module(s), ${mergedModels.size} model(s).$workflowHint$syncMsg"
+                            "Scanned ${mergedRecord.websiteName}: $pages page(s), $modules module(s), ${mergedModels.size} model(s).$syncMsg"
                         )
                     }
 
                     is ScanOutcome.Failure -> {
                         val finishedAt = System.currentTimeMillis()
+                        val failedSixStage = SixStageStatus(
+                            websiteConnection = StageVerificationItem(
+                                1,
+                                "Website Connection",
+                                if (outcome.errorType == WebsiteScanErrorType.NO_INTERNET ||
+                                    outcome.errorType == WebsiteScanErrorType.WEBSITE_UNAVAILABLE ||
+                                    outcome.errorType == WebsiteScanErrorType.SERVER_TIMEOUT ||
+                                    outcome.errorType == WebsiteScanErrorType.INVALID_URL
+                                ) {
+                                    VerificationStatus.CONNECTION_FAILED
+                                } else {
+                                    VerificationStatus.PROVIDER_UNAVAILABLE
+                                },
+                                outcome.reason,
+                            ),
+                            publicInterfaceScanning = StageVerificationItem(
+                                2,
+                                "Public Interface Scanning",
+                                VerificationStatus.CONNECTION_FAILED,
+                                outcome.reason,
+                            ),
+                            modelDiscovery = StageVerificationItem(
+                                3,
+                                "Model Discovery",
+                                VerificationStatus.NOT_VERIFIED,
+                                "Scan failed before model discovery completed.",
+                            ),
+                            featureDiscovery = StageVerificationItem(
+                                4,
+                                "Feature Discovery",
+                                VerificationStatus.NOT_VERIFIED,
+                                "Feature information unavailable.",
+                            ),
+                            nativeUiIntegration = StageVerificationItem(
+                                5,
+                                "Native UI Integration",
+                                VerificationStatus.NOT_VERIFIED,
+                                "Previous verified state preserved.",
+                            ),
+                            generationExecution = StageVerificationItem(
+                                6,
+                                "Generation Execution Availability",
+                                VerificationStatus.PROVIDER_UNAVAILABLE,
+                                "No authorized native generation mechanism connected.",
+                            ),
+                        )
                         _uiState.update { cur ->
                             cur.copy(
                                 isScanning = false,
                                 scanError = outcome.reason,
                                 scanErrorType = outcome.errorType,
+                                lastScanStatus = "Failed: ${outcome.errorType.title}",
+                                // Never overwrite lastSuccessfulScanMillis on a failed scan
+                                modelDiscoveryStatus = "Not Verified (last scan failed)",
+                                featureDiscoveryStatus = "Feature information unavailable",
+                                scanLimitation = outcome.reason,
+                                sixStageStatus = failedSixStage,
                                 liveScan = cur.liveScan.copy(
                                     isScanning = false,
                                     completedAtMillis = finishedAt,
@@ -1400,14 +1533,70 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
         val snap = _uiState.value
         val record = snap.websiteRecord
         if (record == null) {
-            _uiState.update { it.copy(generationError = null) }
-            showToast("Add or select a website in Website Manager first.")
+            val msg = "Generation is currently unavailable inside Lufash AI because no website is selected."
+            _uiState.update { it.copy(generationError = msg) }
+            showToast(msg)
             return
+        }
+        val combinedPromptCheck = buildList {
+            if (snap.mainPrompt.isNotBlank()) add(snap.mainPrompt.trim())
+            if (snap.sceneDescription.isNotBlank()) add(snap.sceneDescription.trim())
+            if (snap.cameraMovement.isNotBlank()) add(snap.cameraMovement.trim())
+            if (snap.actionDescription.isNotBlank()) add(snap.actionDescription.trim())
+        }.joinToString(" ")
+        if (combinedPromptCheck.isBlank()) {
+            val msg = "Please write a video prompt before generating."
+            _uiState.update { it.copy(generationError = msg) }
+            showToast(msg)
+            return
+        }
+        val selected = snap.selectedModel
+        if (snap.models.isNotEmpty() && selected == null) {
+            val msg = "Select a discovered video model first."
+            _uiState.update { it.copy(generationError = msg) }
+            showToast(msg)
+            return
+        }
+        if (selected != null && selected.featureInfoAvailable) {
+            if (selected.supportedDurationsSeconds.isNotEmpty() &&
+                snap.selectedDuration != null &&
+                snap.selectedDuration !in selected.supportedDurationsSeconds
+            ) {
+                val msg = "Selected duration (${snap.selectedDuration}s) is not supported by ${selected.name}."
+                _uiState.update { it.copy(generationError = msg) }
+                showToast(msg)
+                return
+            }
+            if (selected.supportedResolutions.isNotEmpty() &&
+                snap.selectedResolution.isNotBlank() &&
+                snap.selectedResolution !in selected.supportedResolutions
+            ) {
+                val msg = "Selected resolution (${snap.selectedResolution}) is not supported by ${selected.name}."
+                _uiState.update { it.copy(generationError = msg) }
+                showToast(msg)
+                return
+            }
+            if (selected.supportedAspectRatios.isNotEmpty() &&
+                snap.selectedAspectRatio.isNotBlank() &&
+                snap.selectedAspectRatio !in selected.supportedAspectRatios
+            ) {
+                val msg = "Selected aspect ratio (${snap.selectedAspectRatio}) is not supported by ${selected.name}."
+                _uiState.update { it.copy(generationError = msg) }
+                showToast(msg)
+                return
+            }
+            if (selected.maxReferenceImages > 0 && snap.referenceImages.size > selected.maxReferenceImages) {
+                val msg = "${selected.name} accepts at most ${selected.maxReferenceImages} reference image(s)."
+                _uiState.update { it.copy(generationError = msg) }
+                showToast(msg)
+                return
+            }
         }
         val session = snap.authorizedSession
         if (!snap.hasAuthorizedExecutionSession || session == null) {
-            _uiState.update { it.copy(generationError = null) }
-            showToast("Open ${record.websiteName} in your browser to generate your video, then import it here.")
+            val msg = "Generation is currently unavailable inside Lufash AI because no authorized native generation mechanism is connected for ${record.websiteName}. Public scanning only reads visible interface options and does not provide access to the website's private generation engine."
+            _uiState.update { it.copy(generationError = msg) }
+            showToast("Generation is currently unavailable inside Lufash AI.")
             return
         }
         val requiresI2v = snap.generationMode == "IMAGE_TO_VIDEO" ||

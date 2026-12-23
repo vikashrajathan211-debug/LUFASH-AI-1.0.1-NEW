@@ -117,6 +117,18 @@ object ModelRegistryEngine {
                     matchedProviderModelName = matched.name,
                     statusNote = "${matched.name} requires a plan upgrade on the provider.",
                 )
+                matched.availabilityStatus.equals("Not Verified", ignoreCase = true) ||
+                    matched.availabilityStatus.contains("Unavailable", ignoreCase = true) ||
+                    matched.providerType == com.lufash.ai.filmstudio.model.ProviderType.PUBLIC_SCANNER -> family.copy(
+                    availability = ModelAvailabilityState.NOT_VERIFIED,
+                    matchedProviderModelId = matched.id,
+                    matchedProviderModelName = matched.name,
+                    statusNote = if (!matched.featureInfoAvailable) {
+                        "Feature information unavailable"
+                    } else {
+                        "Detected in public page only — execution access is not verified."
+                    },
+                )
                 else -> family.copy(
                     availability = ModelAvailabilityState.AVAILABLE_VERIFIED,
                     matchedProviderModelId = matched.id,

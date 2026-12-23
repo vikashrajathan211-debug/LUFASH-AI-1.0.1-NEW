@@ -2,10 +2,15 @@ package com.lufash.ai.filmstudio
 
 import com.lufash.ai.filmstudio.model.FeatureSupportStatus
 import com.lufash.ai.filmstudio.model.FilmStudioModel
+import com.lufash.ai.filmstudio.model.ModelAvailabilityState
 import com.lufash.ai.filmstudio.model.ProviderType
+import com.lufash.ai.filmstudio.model.SixStageStatus
+import com.lufash.ai.filmstudio.model.VerificationStatus
 import com.lufash.ai.filmstudio.model.WebsiteAuthVerificationState
 import com.lufash.ai.filmstudio.model.WebsiteIntegrationMethod
 import com.lufash.ai.filmstudio.model.WebsiteModelCapability
+import com.lufash.ai.filmstudio.network.ConnectionAndMediaVerifier
+import com.lufash.ai.filmstudio.network.ModelRegistryEngine
 import com.lufash.ai.filmstudio.network.UrlSecurityValidator
 import com.lufash.ai.filmstudio.network.UrlValidationResult
 import com.lufash.ai.filmstudio.network.WebsiteHtmlAnalyzer
@@ -193,5 +198,94 @@ class WebsiteScannerAndValidatorTest {
         assertEquals(listOf("Cinema Ultra"), diff.addedModels)
         assertEquals(listOf("Deprecated Model"), diff.removedModels)
         assertEquals(listOf("Keep v1"), diff.changedModels)
+    }
+
+    @Test
+    fun htmlAnalyzer_detectsJavaScriptOnlyShell() {
+        val spaHtml = """
+            <!doctype html>
+            <html>
+              <head><title>App</title><script src="/assets/index.js"></script></head>
+              <body><div id="root"></div><noscript>Please enable JavaScript to continue.</noscript></body>
+            </html>
+        """.trimIndent()
+        assertTrue(WebsiteHtmlAnalyzer.detectJavaScriptOnlyShell(spaHtml))
+
+        val richHtml = "<html><body>" + "AI video studio model selector duration 5s 10s resolution 1080p aspect ratio 16:9. ".repeat(20) + "</body></html>"
+        assertFalse(WebsiteHtmlAnalyzer.detectJavaScriptOnlyShell(richHtml))
+    }
+
+    @Test
+    fun htmlAnalyzer_extractsPublicModelsWithoutInventingSettings() {
+        val html = """
+            <html>
+              <body>
+                <select name="video_model">
+                  <option value="seedance-2.0">Seedance 2.0</option>
+                  <option value="kling-pro">Kling Pro</option>
+                </select>
+                <div data-model="Veo Lite"></div>
+              </body>
+            </html>
+        """.trimIndent()
+        val extracted = WebsiteHtmlAnalyzer.extractPublicModelsFromHtml(html)
+        assertTrue(extracted.any { it.name == "Seedance 2.0" })
+        assertTrue(extracted.any { it.name == "Kling Pro" })
+        assertTrue(extracted.any { it.name == "Veo Lite" })
+
+        val bareModel = extracted.first { it.name == "Seedance 2.0" }
+        assertFalse(bareModel.featureInfoAvailable)
+        assertTrue(bareModel.supportedDurationsSeconds.isEmpty())
+        assertTrue(bareModel.supportedResolutions.isEmpty())
+        assertTrue(bareModel.supportedAspectRatios.isEmpty())
+        assertEquals("Feature information unavailable", bareModel.inspectionLimitation)
+    }
+
+    @Test
+    fun modelRegistry_marksPublicScannerModelsAsNotVerified() {
+        val publicModel = FilmStudioModel(
+            id = "veo_public",
+            name = "Veo 3.1",
+            version = "3.1",
+            providerName = "Example Site",
+            providerType = ProviderType.PUBLIC_SCANNER,
+            availabilityStatus = "Not Verified",
+            featureInfoAvailable = false,
+            inspectionLimitation = "Feature information unavailable",
+        )
+        val registry = ModelRegistryEngine.resolveRegistry(listOf(publicModel))
+        val entry = registry.first { it.key == "veo" }
+        assertEquals(ModelAvailabilityState.NOT_VERIFIED, entry.availability)
+        assertTrue(entry.statusNote.contains("Feature information unavailable"))
+    }
+
+    @Test
+    fun connectionVerifier_formatsResolutionAndAspectRatioLabels() {
+        assertEquals("4K (3840x2160)", ConnectionAndMediaVerifier.formatResolutionLabel(3840, 2160))
+        assertEquals("1080p", ConnectionAndMediaVerifier.formatResolutionLabel(1920, 1080))
+        assertEquals("720p", ConnectionAndMediaVerifier.formatResolutionLabel(720, 1280))
+        assertEquals("480p", ConnectionAndMediaVerifier.formatResolutionLabel(854, 480))
+        assertEquals("16:9", ConnectionAndMediaVerifier.formatAspectRatioLabel(1920, 1080))
+        assertEquals("9:16", ConnectionAndMediaVerifier.formatAspectRatioLabel(720, 1280))
+        assertEquals("1:1", ConnectionAndMediaVerifier.formatAspectRatioLabel(1080, 1080))
+    }
+
+    @Test
+    fun verificationStatusAndSixStages_matchExactRequiredLabels() {
+        val labels = VerificationStatus.entries.map { it.label }
+        assertEquals(
+            listOf(
+                "Verified",
+                "Not Verified",
+                "Connection Failed",
+                "Permission Required",
+                "External Browser Required",
+                "Provider Unavailable",
+            ),
+            labels,
+        )
+        val stages = SixStageStatus().asList()
+        assertEquals(6, stages.size)
+        assertEquals((1..6).toList(), stages.map { it.stageNumber })
     }
 }

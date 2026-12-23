@@ -8,14 +8,30 @@ import com.lufash.ai.filmstudio.model.WebsiteFeatureCategory
 import com.lufash.ai.filmstudio.model.WebsiteIntegrationMethod
 import com.lufash.ai.filmstudio.model.WebsiteModelCapability
 import com.lufash.ai.filmstudio.model.WebsiteScanDiff
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import java.net.URI
 import java.util.Locale
 
 /**
  * Pure Kotlin analyzer that inspects real HTTP responses, HTML metadata,
- * response headers, and public OpenAPI JSON without fabricating unsupported features.
+ * publicly embedded structured data (JSON-LD, __NEXT_DATA__, data-* attributes),
+ * and response headers without fabricating unavailable models or settings.
  */
 object WebsiteHtmlAnalyzer {
+    private val safeJson = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val scriptJsonLdRegex = Regex("<script[^>]*type=[\"']application/ld\\+json[\"'][^>]*>(.*?)</script>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val nextDataRegex = Regex("<script[^>]*id=[\"']__NEXT_DATA__[\"'][^>]*>(.*?)</script>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val selectModelRegex = Regex("<select[^>]*(?:id|name|aria-label)=[\"'][^\"']*model[^\"']*[\"'][^>]*>(.*?)</select>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val optionRegex = Regex("<option([^>]*)>(.*?)</option>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val dataModelRegex = Regex("<[a-z0-9]+[^>]*data-model(?:-[a-z]+)?=[\"']([^\"']+)[\"'][^>]*>", RegexOption.IGNORE_CASE)
+    private val scriptTagStripRegex = Regex("<script[^>]*>.*?</script>|<style[^>]*>.*?</style>|<[^>]+>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 
     private val titleRegex = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val metaRegex = Regex("<meta\\s+([^>]+)>", RegexOption.IGNORE_CASE)
@@ -70,6 +86,249 @@ object WebsiteHtmlAnalyzer {
         val csp = headers["content-security-policy"]?.lowercase(Locale.US).orEmpty()
         if (csp.contains("frame-ancestors 'none'")) return false
         return true
+    }
+
+    /**
+     * Detects client-side-only JS SPA shells (e.g. empty #root/#__next containers)
+     * so the scanner truthfully reports that JS rendering prevents public inspection.
+     */
+    fun detectJavaScriptOnlyShell(body: String): Boolean {
+        if (body.isBlank()) return false
+        val lower = body.lowercase(Locale.US)
+        val hasSpaRoot = lower.contains("id=\"root\"") || lower.contains("id='root'") ||
+            lower.contains("id=\"app\"") || lower.contains("id='app'") ||
+            lower.contains("id=\"__next\"") || lower.contains("id='__next'") ||
+            lower.contains("id=\"__nuxt\"") || lower.contains("id='__nuxt'")
+        val hasScriptBundle = lower.contains("<script") && (lower.contains(".js") || lower.contains("type=\"module\""))
+        val visibleText = scriptTagStripRegex.replace(body, " ").replace(Regex("\\s+"), " ").trim()
+        val noscriptWarning = lower.contains("enable javascript") || lower.contains("requires javascript") || lower.contains("need to enable javascript")
+        return (hasSpaRoot && hasScriptBundle && visibleText.length < 220) || (noscriptWarning && visibleText.length < 300)
+    }
+
+    /**
+     * Extracts only genuinely present model entries & per-model settings from public HTML.
+     * Never invents hardcoded model names, durations, resolutions, or aspect ratios.
+     * If a model has no inspectable parameter metadata, featureInfoAvailable is set to false.
+     */
+    fun extractPublicModelsFromHtml(html: String): List<WebsiteModelCapability> {
+        if (html.isBlank()) return emptyList()
+        val results = linkedMapOf<String, WebsiteModelCapability>()
+
+        fun addOrMerge(cap: WebsiteModelCapability) {
+            val cleanName = cap.name.trim()
+            if (cleanName.isBlank() || cleanName.length > 80) return
+            val key = cap.id.ifBlank { cleanName.lowercase(Locale.US).replace(Regex("[^a-z0-9._-]+"), "_") }
+            val hasAnyDetail = cap.supportedDurationsSeconds.isNotEmpty() ||
+                cap.supportedResolutions.isNotEmpty() ||
+                cap.supportedAspectRatios.isNotEmpty() ||
+                cap.supportsFirstFrame != null ||
+                cap.supportsLastFrame != null ||
+                cap.supportsImageToVideo != null ||
+                cap.supportsTextToVideo != null ||
+                cap.maxReferenceImages != null ||
+                cap.supportsNegativePrompt != null ||
+                cap.supportsSeed != null
+            val existing = results[key]
+            if (existing == null) {
+                results[key] = cap.copy(
+                    id = key,
+                    name = cleanName,
+                    featureInfoAvailable = hasAnyDetail,
+                    inspectionLimitation = if (hasAnyDetail) "" else "Feature information unavailable",
+                )
+            } else {
+                val mergedDurations = (existing.supportedDurationsSeconds + cap.supportedDurationsSeconds).distinct().sorted()
+                val mergedRes = (existing.supportedResolutions + cap.supportedResolutions).distinct()
+                val mergedRatios = (existing.supportedAspectRatios + cap.supportedAspectRatios).distinct()
+                val mergedFirst = existing.supportsFirstFrame ?: cap.supportsFirstFrame
+                val mergedLast = existing.supportsLastFrame ?: cap.supportsLastFrame
+                val mergedI2v = existing.supportsImageToVideo ?: cap.supportsImageToVideo
+                val mergedT2v = existing.supportsTextToVideo ?: cap.supportsTextToVideo
+                val mergedNeg = existing.supportsNegativePrompt ?: cap.supportsNegativePrompt
+                val mergedSeed = existing.supportsSeed ?: cap.supportsSeed
+                val mergedMaxRef = existing.maxReferenceImages ?: cap.maxReferenceImages
+                val mergedHasDetail = mergedDurations.isNotEmpty() || mergedRes.isNotEmpty() ||
+                    mergedRatios.isNotEmpty() || mergedFirst != null || mergedLast != null ||
+                    mergedI2v != null || mergedT2v != null || mergedMaxRef != null ||
+                    mergedNeg != null || mergedSeed != null
+                results[key] = existing.copy(
+                    version = existing.version.ifBlank { cap.version },
+                    supportedDurationsSeconds = mergedDurations,
+                    supportedResolutions = mergedRes,
+                    supportedAspectRatios = mergedRatios,
+                    supportsFirstFrame = mergedFirst,
+                    supportsLastFrame = mergedLast,
+                    supportsImageToVideo = mergedI2v,
+                    supportsTextToVideo = mergedT2v,
+                    supportsNegativePrompt = mergedNeg,
+                    supportsSeed = mergedSeed,
+                    maxReferenceImages = mergedMaxRef,
+                    featureInfoAvailable = mergedHasDetail,
+                    inspectionLimitation = if (mergedHasDetail) "" else "Feature information unavailable",
+                )
+            }
+        }
+
+        // 1. Parse JSON-LD and __NEXT_DATA__ embedded JSON objects recursively for "models" arrays
+        val jsonBlocks = buildList {
+            scriptJsonLdRegex.findAll(html).forEach { add(it.groupValues[1]) }
+            nextDataRegex.findAll(html).forEach { add(it.groupValues[1]) }
+        }
+        for (raw in jsonBlocks) {
+            val root = runCatching { safeJson.parseToJsonElement(raw.trim()) }.getOrNull() ?: continue
+            collectModelObjectsFromJson(root, ::addOrMerge, depth = 0)
+        }
+
+        // 2. Parse explicit HTML <select name/id="*model*"><option> controls
+        for (sel in selectModelRegex.findAll(html)) {
+            for (opt in optionRegex.findAll(sel.groupValues[1])) {
+                val attrsRaw = opt.groupValues[1]
+                val attrs = attrRegex.findAll(attrsRaw)
+                    .associate { it.groupValues[1].lowercase(Locale.US) to it.groupValues[2] }
+                val label = cleanText(opt.groupValues[2]).ifBlank { attrs["value"].orEmpty() }
+                if (label.isBlank() || label.equals("select model", ignoreCase = true) || label.startsWith("--")) continue
+                val id = attrs["value"]?.takeIf { it.isNotBlank() } ?: label
+                val durations = parseIntList(attrs["data-durations"] ?: attrs["data-duration"])
+                val resolutions = parseStringList(attrs["data-resolutions"] ?: attrs["data-resolution"] ?: attrs["data-quality"])
+                val ratios = parseStringList(attrs["data-aspect-ratios"] ?: attrs["data-ratios"] ?: attrs["data-ratio"])
+                val firstFrame = parseNullableBool(attrs["data-first-frame"])
+                val lastFrame = parseNullableBool(attrs["data-last-frame"])
+                val maxRef = attrs["data-max-refs"]?.toIntOrNull() ?: attrs["data-max-reference-images"]?.toIntOrNull()
+                val negPrompt = parseNullableBool(attrs["data-negative-prompt"])
+                val seed = parseNullableBool(attrs["data-seed"])
+                addOrMerge(
+                    WebsiteModelCapability(
+                        id = id,
+                        name = label,
+                        version = attrs["data-version"].orEmpty(),
+                        isVerifiedFromPublicSpec = true,
+                        supportedDurationsSeconds = durations,
+                        supportedResolutions = resolutions,
+                        supportedAspectRatios = ratios,
+                        supportsFirstFrame = firstFrame,
+                        supportsLastFrame = lastFrame,
+                        maxReferenceImages = maxRef,
+                        supportsNegativePrompt = negPrompt,
+                        supportsSeed = seed,
+                    )
+                )
+            }
+        }
+
+        // 3. Parse explicit data-model="..." attributes on visible elements
+        for (m in dataModelRegex.findAll(html)) {
+            val tag = m.value
+            val attrs = attrRegex.findAll(tag)
+                .associate { it.groupValues[1].lowercase(Locale.US) to it.groupValues[2] }
+            val modelName = attrs["data-model-name"] ?: attrs["data-model"] ?: continue
+            if (modelName.isBlank() || modelName.length > 80) continue
+            addOrMerge(
+                WebsiteModelCapability(
+                    id = attrs["data-model-id"] ?: modelName,
+                    name = cleanText(modelName),
+                    version = attrs["data-model-version"] ?: attrs["data-version"].orEmpty(),
+                    isVerifiedFromPublicSpec = true,
+                    supportedDurationsSeconds = parseIntList(attrs["data-durations"] ?: attrs["data-duration"]),
+                    supportedResolutions = parseStringList(attrs["data-resolutions"] ?: attrs["data-resolution"] ?: attrs["data-quality"]),
+                    supportedAspectRatios = parseStringList(attrs["data-aspect-ratios"] ?: attrs["data-ratios"]),
+                    supportsFirstFrame = parseNullableBool(attrs["data-first-frame"]),
+                    supportsLastFrame = parseNullableBool(attrs["data-last-frame"]),
+                    maxReferenceImages = attrs["data-max-refs"]?.toIntOrNull(),
+                    supportsNegativePrompt = parseNullableBool(attrs["data-negative-prompt"]),
+                    supportsSeed = parseNullableBool(attrs["data-seed"]),
+                )
+            )
+        }
+
+        return results.values.toList()
+    }
+
+    private fun collectModelObjectsFromJson(
+        element: JsonElement,
+        emit: (WebsiteModelCapability) -> Unit,
+        depth: Int,
+    ) {
+        if (depth > 8) return
+        when (element) {
+            is JsonObject -> {
+                for ((key, value) in element) {
+                    val k = key.lowercase(Locale.US)
+                    if ((k == "models" || k == "videomodels" || k == "video_models" || k == "availablemodels") && value is JsonArray) {
+                        for (item in value) {
+                            val obj = item as? JsonObject ?: continue
+                            val name = obj["name"]?.jsonPrimitive?.contentOrNull
+                                ?: obj["displayName"]?.jsonPrimitive?.contentOrNull
+                                ?: obj["title"]?.jsonPrimitive?.contentOrNull
+                                ?: obj["id"]?.jsonPrimitive?.contentOrNull
+                                ?: continue
+                            val id = obj["id"]?.jsonPrimitive?.contentOrNull
+                                ?: obj["slug"]?.jsonPrimitive?.contentOrNull
+                                ?: name
+                            val typeHint = (obj["type"]?.jsonPrimitive?.contentOrNull ?: obj["category"]?.jsonPrimitive?.contentOrNull).orEmpty().lowercase(Locale.US)
+                            if (typeHint == "audio" || typeHint == "music" || typeHint == "tts") continue
+                            emit(
+                                WebsiteModelCapability(
+                                    id = id,
+                                    name = name,
+                                    version = obj["version"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                                    isVerifiedFromPublicSpec = true,
+                                    supportedDurationsSeconds = extractIntArray(obj["durations"] ?: obj["supportedDurations"] ?: obj["supported_durations_seconds"]),
+                                    supportedResolutions = extractStringArray(obj["resolutions"] ?: obj["qualities"] ?: obj["supportedResolutions"]),
+                                    supportedAspectRatios = extractStringArray(obj["aspectRatios"] ?: obj["aspect_ratios"] ?: obj["supportedAspectRatios"]),
+                                    supportsFirstFrame = obj["supportsFirstFrame"]?.jsonPrimitive?.booleanOrNull ?: obj["supports_first_frame"]?.jsonPrimitive?.booleanOrNull,
+                                    supportsLastFrame = obj["supportsLastFrame"]?.jsonPrimitive?.booleanOrNull ?: obj["supports_last_frame"]?.jsonPrimitive?.booleanOrNull,
+                                    supportsImageToVideo = obj["supportsImageToVideo"]?.jsonPrimitive?.booleanOrNull ?: obj["supports_i2v"]?.jsonPrimitive?.booleanOrNull,
+                                    supportsTextToVideo = obj["supportsTextToVideo"]?.jsonPrimitive?.booleanOrNull ?: obj["supports_t2v"]?.jsonPrimitive?.booleanOrNull,
+                                    supportsNegativePrompt = obj["supportsNegativePrompt"]?.jsonPrimitive?.booleanOrNull ?: obj["supports_negative_prompt"]?.jsonPrimitive?.booleanOrNull,
+                                    supportsSeed = obj["supportsSeed"]?.jsonPrimitive?.booleanOrNull ?: obj["supports_seed"]?.jsonPrimitive?.booleanOrNull,
+                                    maxReferenceImages = obj["maxReferenceImages"]?.jsonPrimitive?.intOrNull ?: obj["max_reference_images"]?.jsonPrimitive?.intOrNull,
+                                    notes = obj["description"]?.jsonPrimitive?.contentOrNull.orEmpty().take(200),
+                                )
+                            )
+                        }
+                    } else {
+                        collectModelObjectsFromJson(value, emit, depth + 1)
+                    }
+                }
+            }
+            is JsonArray -> {
+                for (item in element.take(40)) {
+                    collectModelObjectsFromJson(item, emit, depth + 1)
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun extractIntArray(el: JsonElement?): List<Int> =
+        (el as? JsonArray)?.mapNotNull { item ->
+            item.jsonPrimitive.intOrNull ?: Regex("(\\d+)").find(item.jsonPrimitive.contentOrNull.orEmpty())?.groupValues?.getOrNull(1)?.toIntOrNull()
+        }?.filter { it in 1..600 }?.distinct()?.sorted().orEmpty()
+
+    private fun extractStringArray(el: JsonElement?): List<String> =
+        (el as? JsonArray)?.mapNotNull { item ->
+            item.jsonPrimitive.contentOrNull?.trim()?.takeIf { it.isNotBlank() && it.length <= 24 }
+        }?.distinct().orEmpty()
+
+    private fun parseIntList(raw: String?): List<Int> =
+        raw?.split(',', ';', '|', ' ')
+            ?.mapNotNull { Regex("(\\d+)").find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
+            ?.filter { it in 1..600 }
+            ?.distinct()
+            ?.sorted()
+            .orEmpty()
+
+    private fun parseStringList(raw: String?): List<String> =
+        raw?.split(',', ';', '|')
+            ?.map { it.trim() }
+            ?.filter { it.isNotBlank() && it.length <= 24 }
+            ?.distinct()
+            .orEmpty()
+
+    private fun parseNullableBool(raw: String?): Boolean? = when (raw?.trim()?.lowercase(Locale.US)) {
+        "true", "1", "yes" -> true
+        "false", "0", "no" -> false
+        else -> null
     }
 
     fun analyzePublicWebsiteResponse(
@@ -256,14 +515,26 @@ object WebsiteHtmlAnalyzer {
             missingReason = "Account dashboard requires signing in first.",
         )
 
+        val extractedHtmlModels = if (isHtml && !botProtected && !robotsBlocksScan) {
+            extractPublicModelsFromHtml(body)
+        } else {
+            emptyList()
+        }
+        val combinedModels = (openApiModels + extractedHtmlModels)
+            .distinctBy { it.id.lowercase(Locale.US) }
+        val jsOnlyShell = isHtml && !botProtected && detectJavaScriptOnlyShell(body)
+
         if (botProtected) {
-            unsupported.add("Automated public scanning is blocked by site bot protection or CAPTCHA. Connect with an official API token or authorized backend proxy.")
+            unsupported.add("Public scanning is blocked by site bot protection or CAPTCHA.")
         }
         if (robotsBlocksScan) {
-            unsupported.add("Website robots.txt restricts automated crawling of this path. Connect through an official API token or authorized backend proxy.")
+            unsupported.add("Website robots.txt restricts automated inspection of this path.")
         }
-        if (openApiSpecUrl.isBlank()) {
-            unsupported.add("No public OpenAPI specification was exposed. Native model execution requires an official API token or authorized backend proxy — Lufash AI will not open an embedded browser.")
+        if (jsOnlyShell && combinedModels.isEmpty()) {
+            unsupported.add("This website renders its interface dynamically with JavaScript. Public HTML scanning cannot inspect client-side-rendered models or signed-in controls.")
+        }
+        if (loginRequired && combinedModels.isEmpty()) {
+            unsupported.add("Public page shows a sign-in gate; private account models cannot be inspected by public scanning.")
         }
 
         val integrationMethod = when {
@@ -279,11 +550,12 @@ object WebsiteHtmlAnalyzer {
         }
 
         val summary = when {
-            botProtected -> "Website responded with bot protection/CAPTCHA (HTTP $statusCode). Provide an official API token or authorized backend proxy for native integration."
-            loginRequired -> "Website reached (HTTP $statusCode). Authorized API credentials are required to discover account models natively."
-            openApiModels.isNotEmpty() -> "Public OpenAPI specification found with ${openApiModels.size} advertised model(s). Provide an authorized API token to run them natively in Lufash AI."
-            publicAllowed -> "Public analysis complete (HTTP $statusCode). No authorized API token connected yet — add an official API token or backend proxy to import models natively."
-            else -> "Website responded with HTTP $statusCode. Official API authorization is required for native integration."
+            botProtected -> "Website responded with bot protection/CAPTCHA (HTTP $statusCode). Public interface scanning could not inspect models or settings."
+            jsOnlyShell && combinedModels.isEmpty() -> "Website reached (HTTP $statusCode), but it renders its models with client-side JavaScript. Public HTML scanning found no inspectable model definitions."
+            loginRequired && combinedModels.isEmpty() -> "Website reached (HTTP $statusCode), but account sign-in is required to view models and settings."
+            combinedModels.isNotEmpty() -> "Public scan complete (HTTP $statusCode): discovered ${combinedModels.size} publicly declared model(s). Generation execution availability is separate and not verified."
+            publicAllowed -> "Website reached (HTTP $statusCode), but no publicly declared model definitions or settings were found."
+            else -> "Website responded with HTTP $statusCode. Public interface scan could not verify models or settings."
         }
 
         return WebsiteCompatibilityReport(
@@ -304,13 +576,13 @@ object WebsiteHtmlAnalyzer {
             documentationUrls = docUrls.toList().take(8),
             openApiSpecUrl = openApiSpecUrl,
             features = features,
-            models = openApiModels,
+            models = combinedModels,
             unsupportedReasons = unsupported,
-            referenceImageLimitSummary = if (openApiModels.any { it.maxReferenceImages != null }) {
-                val maxRef = openApiModels.mapNotNull { it.maxReferenceImages }.maxOrNull() ?: 0
-                "Up to $maxRef reference image(s) (per public spec)"
+            referenceImageLimitSummary = if (combinedModels.any { it.maxReferenceImages != null }) {
+                val maxRef = combinedModels.mapNotNull { it.maxReferenceImages }.maxOrNull() ?: 0
+                "Up to $maxRef reference image(s) (per public page)"
             } else {
-                "Governed dynamically by connected website account/model"
+                "Not specified in publicly accessible pages"
             },
             supportedImageFormats = listOf("JPEG", "JPG", "PNG", "WebP"),
             scanTimestampMillis = System.currentTimeMillis(),

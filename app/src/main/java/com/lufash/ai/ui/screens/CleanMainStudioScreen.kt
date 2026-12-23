@@ -42,7 +42,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Collections
@@ -51,15 +50,12 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.VideoCameraBack
-import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -74,7 +70,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -174,8 +169,6 @@ fun CleanMainStudioScreen(
     var previewQuality by remember { mutableStateOf("720p") }
     var showDisconnectConfirm by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
-    var showOpenWebsiteDialog by remember { mutableStateOf(false) }
-    val context = LocalContext.current
 
     // Open Result player automatically when a real connected provider job completes.
     LaunchedEffect(filmState.subRoute) {
@@ -185,28 +178,35 @@ fun CleanMainStudioScreen(
     }
 
     val isUsingConnectedProvider = selectedPlatform == MainPlatformOption.CONNECT_WEBSITE && connected
+    val modelFeatureUnavailable = isUsingConnectedProvider && selectedModel != null && !selectedModel.featureInfoAvailable
     val supportedRatios = remember(isUsingConnectedProvider, selectedModel) {
-        if (isUsingConnectedProvider && !selectedModel?.supportedAspectRatios.isNullOrEmpty()) {
+        if (isUsingConnectedProvider && selectedModel != null && !selectedModel.featureInfoAvailable) {
+            emptyList()
+        } else if (isUsingConnectedProvider && !selectedModel?.supportedAspectRatios.isNullOrEmpty()) {
             selectedModel!!.supportedAspectRatios
         } else {
             listOf("16:9", "9:16", "1:1")
         }
     }
     val supportedQualities = remember(isUsingConnectedProvider, selectedModel) {
-        if (isUsingConnectedProvider && !selectedModel?.supportedResolutions.isNullOrEmpty()) {
+        if (isUsingConnectedProvider && selectedModel != null && !selectedModel.featureInfoAvailable) {
+            emptyList()
+        } else if (isUsingConnectedProvider && !selectedModel?.supportedResolutions.isNullOrEmpty()) {
             selectedModel!!.supportedResolutions
         } else {
             listOf("480p", "720p", "1080p")
         }
     }
     val durationChoices = listOf(5, 8, 10)
-    val modelDurations = if (isUsingConnectedProvider && !selectedModel?.supportedDurationsSeconds.isNullOrEmpty()) {
+    val modelDurations = if (isUsingConnectedProvider && selectedModel != null && !selectedModel.featureInfoAvailable) {
+        emptyList()
+    } else if (isUsingConnectedProvider && !selectedModel?.supportedDurationsSeconds.isNullOrEmpty()) {
         selectedModel!!.supportedDurationsSeconds
     } else {
         durationChoices
     }
-    val showT2vMode = !isUsingConnectedProvider || selectedModel == null || selectedModel.supportsTextToVideo
-    val showOmniMode = !isUsingConnectedProvider || selectedModel == null ||
+    val showT2vMode = !isUsingConnectedProvider || selectedModel == null || !selectedModel.featureInfoAvailable || selectedModel.supportsTextToVideo
+    val showOmniMode = !isUsingConnectedProvider || selectedModel == null || !selectedModel.featureInfoAvailable ||
         selectedModel.supportsImageToVideo || selectedModel.maxReferenceImages > 0 ||
         selectedModel.supportsFirstFrame || selectedModel.supportsLastFrame
 
@@ -220,9 +220,9 @@ fun CleanMainStudioScreen(
         }
     }
 
-    val activeRatio = if (isUsingConnectedProvider) filmState.selectedAspectRatio.ifBlank { supportedRatios.first() } else previewRatio
-    val activeDuration = if (isUsingConnectedProvider) filmState.selectedDuration ?: modelDurations.first() else previewDuration
-    val activeQuality = if (isUsingConnectedProvider) filmState.selectedResolution.ifBlank { supportedQualities.first() } else previewQuality
+    val activeRatio = if (isUsingConnectedProvider) filmState.selectedAspectRatio.ifBlank { supportedRatios.firstOrNull().orEmpty() } else previewRatio
+    val activeDuration = if (isUsingConnectedProvider) filmState.selectedDuration ?: modelDurations.firstOrNull() ?: 0 else previewDuration
+    val activeQuality = if (isUsingConnectedProvider) filmState.selectedResolution.ifBlank { supportedQualities.firstOrNull().orEmpty() } else previewQuality
 
     val activeCamera = CinemaGearCatalog.CAMERAS.firstOrNull { it.id == selectedCameraId } ?: CinemaGearCatalog.CAMERAS.first()
     val activeLens = CinemaGearCatalog.LENSES.firstOrNull { it.id == selectedLensId } ?: CinemaGearCatalog.LENSES.first()
@@ -258,18 +258,6 @@ fun CleanMainStudioScreen(
     }
     val pickLastFrame = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) filmViewModel.setLastFrame(uri)
-    }
-    val pickResultVideo = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            filmViewModel.importGeneratedVideo(
-                uri = uri,
-                durationSeconds = activeDuration,
-                resolution = activeQuality,
-                aspectRatio = activeRatio,
-                prompt = filmState.mainPrompt,
-                onImported = { onOpenFilmStudioResult() },
-            )
-        }
     }
 
     val isGenerating = filmState.activeJob != null
@@ -439,22 +427,32 @@ fun CleanMainStudioScreen(
                         )
                     }
                     Spacer(modifier = Modifier.height(10.dp))
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        supportedRatios.forEach { ratio ->
-                            CompactOptionChip(
-                                title = ratio,
-                                selected = activeRatio == ratio,
-                                enabled = true,
-                                onClick = {
-                                    previewRatio = ratio
-                                    filmViewModel.selectAspectRatio(ratio)
-                                },
-                                modifier = Modifier.testTag("clean_ratio_$ratio"),
-                            )
+                    if (supportedRatios.isEmpty()) {
+                        Text(
+                            text = selectedModel?.inspectionLimitation?.ifBlank { "Feature information unavailable" }
+                                ?: "Feature information unavailable",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LufashColors.InkMuted,
+                            modifier = Modifier.testTag("clean_ratio_unavailable"),
+                        )
+                    } else {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            supportedRatios.forEach { ratio ->
+                                CompactOptionChip(
+                                    title = ratio,
+                                    selected = activeRatio == ratio,
+                                    enabled = true,
+                                    onClick = {
+                                        previewRatio = ratio
+                                        filmViewModel.selectAspectRatio(ratio)
+                                    },
+                                    modifier = Modifier.testTag("clean_ratio_$ratio"),
+                                )
+                            }
                         }
                     }
                 }
@@ -473,22 +471,32 @@ fun CleanMainStudioScreen(
                         )
                     }
                     Spacer(modifier = Modifier.height(10.dp))
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        modelDurations.forEach { sec ->
-                            CompactOptionChip(
-                                title = "$sec seconds",
-                                selected = activeDuration == sec,
-                                enabled = true,
-                                onClick = {
-                                    previewDuration = sec
-                                    filmViewModel.selectDuration(sec)
-                                },
-                                modifier = Modifier.testTag("clean_duration_$sec"),
-                            )
+                    if (modelDurations.isEmpty()) {
+                        Text(
+                            text = selectedModel?.inspectionLimitation?.ifBlank { "Feature information unavailable" }
+                                ?: "Feature information unavailable",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LufashColors.InkMuted,
+                            modifier = Modifier.testTag("clean_duration_unavailable"),
+                        )
+                    } else {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            modelDurations.forEach { sec ->
+                                CompactOptionChip(
+                                    title = "$sec seconds",
+                                    selected = activeDuration == sec,
+                                    enabled = true,
+                                    onClick = {
+                                        previewDuration = sec
+                                        filmViewModel.selectDuration(sec)
+                                    },
+                                    modifier = Modifier.testTag("clean_duration_$sec"),
+                                )
+                            }
                         }
                     }
                 }
@@ -507,22 +515,32 @@ fun CleanMainStudioScreen(
                         )
                     }
                     Spacer(modifier = Modifier.height(10.dp))
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        supportedQualities.forEach { quality ->
-                            CompactOptionChip(
-                                title = quality,
-                                selected = activeQuality == quality,
-                                enabled = true,
-                                onClick = {
-                                    previewQuality = quality
-                                    filmViewModel.selectResolution(quality)
-                                },
-                                modifier = Modifier.testTag("clean_quality_$quality"),
-                            )
+                    if (supportedQualities.isEmpty()) {
+                        Text(
+                            text = selectedModel?.inspectionLimitation?.ifBlank { "Feature information unavailable" }
+                                ?: "Feature information unavailable",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LufashColors.InkMuted,
+                            modifier = Modifier.testTag("clean_quality_unavailable"),
+                        )
+                    } else {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            supportedQualities.forEach { quality ->
+                                CompactOptionChip(
+                                    title = quality,
+                                    selected = activeQuality == quality,
+                                    enabled = true,
+                                    onClick = {
+                                        previewQuality = quality
+                                        filmViewModel.selectResolution(quality)
+                                    },
+                                    modifier = Modifier.testTag("clean_quality_$quality"),
+                                )
+                            }
                         }
                     }
                 }
@@ -762,22 +780,19 @@ fun CleanMainStudioScreen(
                                             filmViewModel.showToast("Please write a prompt before generating your video.")
                                             return@clickable
                                         }
-                                        if (activeDuration <= 0) {
+                                        if (!modelFeatureUnavailable && activeDuration <= 0) {
                                             filmViewModel.showToast("Please select a valid video duration.")
                                             return@clickable
                                         }
-                                        if (activeQuality.isBlank()) {
+                                        if (!modelFeatureUnavailable && activeQuality.isBlank()) {
                                             filmViewModel.showToast("Please select a video quality.")
                                             return@clickable
                                         }
                                         filmViewModel.updateCameraMovement(
                                             "Shot direction: ${activeCamera.brand} ${activeCamera.model} with ${activeLens.brand} ${activeLens.model} lens look"
                                         )
-                                        if (filmState.hasAuthorizedExecutionSession) {
-                                            filmViewModel.generateCinematicVideo()
-                                        } else {
-                                            showOpenWebsiteDialog = true
-                                        }
+                                        // Strictly stay inside Lufash AI — validate model/settings and show honest in-app status.
+                                        filmViewModel.generateCinematicVideo()
                                     }
                                 }
                             },
@@ -900,111 +915,6 @@ fun CleanMainStudioScreen(
                 onLogoutConfirmed()
             },
             onDismiss = { showLogoutConfirm = false },
-        )
-    }
-
-    if (showOpenWebsiteDialog) {
-        val siteName = filmState.websiteRecord?.websiteName
-            ?: filmState.websiteNameInput.ifBlank { "External Website" }
-        val hasWebsiteUrl = !filmState.websiteRecord?.resolvedUrl.isNullOrBlank() ||
-            filmState.websiteUrlInput.isNotBlank()
-        AlertDialog(
-            onDismissRequest = { showOpenWebsiteDialog = false },
-            containerColor = LufashColors.SlateSurface,
-            titleContentColor = LufashColors.InkPrimary,
-            textContentColor = LufashColors.InkSecondary,
-            icon = {
-                Icon(
-                    imageVector = Icons.Filled.Language,
-                    contentDescription = null,
-                    tint = LufashColors.AccentPink,
-                )
-            },
-            title = {
-                Text(
-                    text = if (hasWebsiteUrl) "Open $siteName" else "Choose Website",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = if (hasWebsiteUrl) {
-                            "Direct generation isn't available for $siteName inside Lufash AI. Open the official website in your browser to sign in and generate your video, then return here to import it."
-                        } else {
-                            "Add a website in Website Manager first, open it in your browser to generate your video, then return here to import it."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LufashColors.InkSecondary,
-                    )
-                    GlassCard(cornerRadius = 12.dp, contentPadding = PaddingValues(10.dp)) {
-                        Text(
-                            text = "${activeDuration}s · $activeQuality · $activeRatio",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = LufashColors.AccentPinkSoft,
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = filmState.mainPrompt.trim(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = LufashColors.InkPrimary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (hasWebsiteUrl) {
-                        GlassGradientButton(
-                            onClick = {
-                                showOpenWebsiteDialog = false
-                                filmViewModel.openWebsiteInExternalBrowser(context)
-                            },
-                            fullWidth = true,
-                            minHeight = 48.dp,
-                            modifier = Modifier.testTag("dialog_open_website_button"),
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Text("Open Website")
-                        }
-                    }
-                    GlassGradientButton(
-                        onClick = {
-                            showOpenWebsiteDialog = false
-                            pickResultVideo.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                            )
-                        },
-                        variant = GlassButtonVariant.Subtle,
-                        fullWidth = true,
-                        minHeight = 48.dp,
-                        modifier = Modifier.testTag("dialog_import_video_button"),
-                    ) {
-                        Icon(Icons.Filled.VideoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text("Import Generated Video")
-                    }
-                    GlassGradientButton(
-                        onClick = {
-                            showOpenWebsiteDialog = false
-                            onOpenFilmStudioConnection()
-                        },
-                        variant = GlassButtonVariant.Subtle,
-                        fullWidth = true,
-                        minHeight = 48.dp,
-                        modifier = Modifier.testTag("dialog_open_website_manager_button"),
-                    ) {
-                        Icon(Icons.Filled.Language, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text("Website Manager")
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(
-                    onClick = { showOpenWebsiteDialog = false },
-                    modifier = Modifier.testTag("dialog_close_website_button"),
-                ) {
-                    Text("Close", color = LufashColors.InkMuted)
-                }
-            },
         )
     }
 }

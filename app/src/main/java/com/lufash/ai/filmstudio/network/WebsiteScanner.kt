@@ -11,6 +11,9 @@ import com.lufash.ai.filmstudio.model.ProviderConnection
 import com.lufash.ai.filmstudio.model.ProviderType
 import com.lufash.ai.filmstudio.model.ScanStageState
 import com.lufash.ai.filmstudio.model.ScanStageStatus
+import com.lufash.ai.filmstudio.model.SixStageStatus
+import com.lufash.ai.filmstudio.model.StageVerificationItem
+import com.lufash.ai.filmstudio.model.VerificationStatus
 import com.lufash.ai.filmstudio.model.WebsiteAuthVerificationState
 import com.lufash.ai.filmstudio.model.WebsiteCompatibilityReport
 import com.lufash.ai.filmstudio.model.WebsiteConnectionRecord
@@ -128,14 +131,7 @@ object WebsiteScanner {
         }
         val validUrl = urlCheck as UrlValidationResult.Valid
 
-        // Preserve exact spelling & case — only reject blank or control characters
-        if (exactUsername.isBlank()) {
-            val msg = "Enter your existing website username (exact spelling and uppercase/lowercase preserved)."
-            scanErrors += 1
-            mark(1, ScanStageStatus.FAILED, msg)
-            emitProgress(isRunning = false, label = "Missing username", completedAt = System.currentTimeMillis())
-            return ScanOutcome.Failure(1, WebsiteScanErrorType.INVALID_USERNAME, msg, pagesAnalyzed, scanErrors)
-        }
+        // Preserve exact spelling & case when provided — reject only control characters
         if (exactUsername.any { it.isISOControl() }) {
             val msg = "Username contains invalid control characters."
             scanErrors += 1
@@ -333,53 +329,67 @@ object WebsiteScanner {
             else "Detailed model parameters load after authorization",
         )
 
-        // Stage 6: Generation Integration Verification
-        mark(6, ScanStageStatus.PROCESSING, "Verifying authorized generation submission endpoint")
+        // Stage 6: Generation Execution Availability (strictly truthful — never fakes access)
+        mark(6, ScanStageStatus.PROCESSING, "Checking in-app generation execution availability")
         mark(
             6,
-            ScanStageStatus.COMPLETED,
+            if (hasAuthorizedSession) ScanStageStatus.COMPLETED else ScanStageStatus.FAILED,
             when {
-                hasAuthorizedSession -> "Direct generation workflow active"
-                executionWorkflow.supportsAuthorizedExecution -> "Direct workflow available — complete sign-in to continue"
-                else -> "Open the official website in your browser to generate videos"
+                hasAuthorizedSession -> "Authorized native generation mechanism active"
+                else -> "Unavailable — public scanning does not provide access to private generation engines"
             },
         )
 
-        // Stage 7: Live Status Verification
-        mark(7, ScanStageStatus.PROCESSING, "Verifying real-time job status & polling capability")
+        // Stage 7: Account Sign-In Verification (never faked)
+        mark(7, ScanStageStatus.PROCESSING, "Checking account sign-in confirmation")
         mark(
             7,
-            ScanStageStatus.COMPLETED,
+            if (hasAuthorizedSession) ScanStageStatus.COMPLETED else ScanStageStatus.WAITING,
             when {
-                hasAuthorizedSession -> "Live MCP status polling + WorkManager monitoring ready"
-                executionWorkflow.supportsAuthorizedExecution -> "Status polling available after OAuth authorization"
-                else -> "Unavailable without authorized execution endpoint"
+                hasAuthorizedSession -> "Sign-in confirmed by provider"
+                else -> "Not verified — public pages cannot confirm signed-in account status"
             },
         )
 
-        // Stage 8: Video Retrieval Verification
-        mark(8, ScanStageStatus.PROCESSING, "Verifying HTTPS media retrieval & expiration checks")
+        // Stage 8: Native Device & Media Picker Verification
+        mark(8, ScanStageStatus.PROCESSING, "Verifying Android browser, document picker & notification permission")
+        val envSnapshot = ConnectionAndMediaVerifier.verifyConnectionEnvironment(
+            context = context,
+            websiteUrl = pageResponse.finalUrl,
+            signInConfirmedByProvider = hasAuthorizedSession,
+            generationMechanismAvailable = hasAuthorizedSession,
+        )
         mark(
             8,
-            ScanStageStatus.COMPLETED,
-            "HTTPS verification & manual DownloadManager pipeline ready",
+            if (envSnapshot.documentPickerStatus == VerificationStatus.VERIFIED) ScanStageStatus.COMPLETED else ScanStageStatus.FAILED,
+            "Picker: ${envSnapshot.documentPickerStatus.label} · Browser: ${envSnapshot.externalBrowserStatus.label} · Notifications: ${envSnapshot.notificationPermissionStatus.label}",
         )
 
-        // Stage 9: Integration Readiness Report
-        mark(9, ScanStageStatus.PROCESSING, "Compiling integration readiness report & catalog diff")
+        // Stage 9: Integration Readiness Report & 6-Stage Breakdown
+        mark(9, ScanStageStatus.PROCESSING, "Compiling truthful 6-stage status & readiness report")
         val isSameSite = previousRecord != null &&
             UrlSecurityValidator.isSameSiteOrSubdomain(previousRecord.host, initialReport.host)
         val previousReport = if (isSameSite) previousRecord?.latestReport else null
         val diff = WebsiteHtmlAnalyzer.computeScanDiff(previousReport, initialReport)
 
         val specModels = initialReport.models.map { cap ->
+            val hasParams = cap.featureInfoAvailable && (
+                cap.supportedDurationsSeconds.isNotEmpty() ||
+                    cap.supportedResolutions.isNotEmpty() ||
+                    cap.supportedAspectRatios.isNotEmpty() ||
+                    cap.supportsFirstFrame != null ||
+                    cap.supportsLastFrame != null ||
+                    cap.maxReferenceImages != null ||
+                    cap.supportsNegativePrompt != null ||
+                    cap.supportsSeed != null
+                )
             FilmStudioModel(
                 id = cap.id,
                 name = cap.name,
-                version = "Public Spec",
-                providerName = initialReport.websiteName,
+                version = cap.version.ifBlank { "Version not specified" },
+                providerName = resolvedSiteName,
                 providerType = ProviderType.PUBLIC_SCANNER,
-                supportsTextToVideo = cap.supportsTextToVideo ?: true,
+                supportsTextToVideo = cap.supportsTextToVideo ?: false,
                 supportsImageToVideo = cap.supportsImageToVideo ?: false,
                 supportsFirstFrame = cap.supportsFirstFrame ?: false,
                 supportsLastFrame = cap.supportsLastFrame ?: false,
@@ -389,10 +399,16 @@ object WebsiteScanner {
                 supportedAspectRatios = cap.supportedAspectRatios,
                 supportedImageFormats = cap.supportedImageFormats,
                 maxFileSizeMb = cap.maxFileSizeMb,
-                description = cap.notes,
-                accountAccessStatus = "Public Spec (Execution Unavailable)",
-                availabilityStatus = "Unavailable (No Backend)",
+                supportsNegativePrompt = cap.supportsNegativePrompt ?: false,
+                supportsSeed = cap.supportsSeed ?: false,
+                description = cap.notes.ifBlank {
+                    if (hasParams) "Discovered from publicly accessible page metadata." else "Feature information unavailable"
+                },
+                accountAccessStatus = "Public Scan (Not Verified)",
+                availabilityStatus = "Not Verified",
                 authRequired = true,
+                featureInfoAvailable = hasParams,
+                inspectionLimitation = if (hasParams) "" else "Feature information unavailable",
             )
         }
 
@@ -403,11 +419,100 @@ object WebsiteScanner {
             comparedAgainstMillis = if (isSameSite) previousRecord?.lastScanMillis ?: 0L else 0L,
         )
 
+        val scanLimitationText = initialReport.unsupportedReasons.joinToString(" ")
+        val jsOnlyDetected = WebsiteHtmlAnalyzer.detectJavaScriptOnlyShell(pageResponse.body)
+
+        val websiteConnStage = StageVerificationItem(
+            stageNumber = 1,
+            title = "Website Connection",
+            status = if (pageResponse.code in 200..399) VerificationStatus.VERIFIED else VerificationStatus.CONNECTION_FAILED,
+            detail = "HTTP ${pageResponse.code} · $finalHost (${envSnapshot.websiteLatencyMs}ms)",
+        )
+        val publicScanStage = StageVerificationItem(
+            stageNumber = 2,
+            title = "Public Interface Scanning",
+            status = when {
+                initialReport.botProtectionDetected -> VerificationStatus.PROVIDER_UNAVAILABLE
+                robotsBlocks -> VerificationStatus.PERMISSION_REQUIRED
+                jsOnlyDetected && specModels.isEmpty() -> VerificationStatus.NOT_VERIFIED
+                pageResponse.code in 200..299 -> VerificationStatus.VERIFIED
+                else -> VerificationStatus.CONNECTION_FAILED
+            },
+            detail = when {
+                initialReport.botProtectionDetected -> "Blocked by bot protection or CAPTCHA."
+                robotsBlocks -> "robots.txt restricts automated inspection."
+                jsOnlyDetected && specModels.isEmpty() -> "Client-side JavaScript renders the interface; public HTML scan could not inspect dynamic controls."
+                pageResponse.code in 200..299 -> "Scanned $pagesAnalyzed publicly accessible page(s)."
+                else -> "Website returned HTTP ${pageResponse.code}."
+            },
+        )
+        val modelDiscoveryStage = StageVerificationItem(
+            stageNumber = 3,
+            title = "Model Discovery",
+            status = when {
+                specModels.isNotEmpty() -> VerificationStatus.VERIFIED
+                initialReport.botProtectionDetected || robotsBlocks -> VerificationStatus.PROVIDER_UNAVAILABLE
+                else -> VerificationStatus.NOT_VERIFIED
+            },
+            detail = when {
+                specModels.isNotEmpty() -> "Found ${specModels.size} publicly declared model(s) (execution availability still separate)."
+                jsOnlyDetected -> "No models exposed in static HTML (client-side JavaScript site)."
+                else -> "No publicly declared models found on accessible pages."
+            },
+        )
+        val modelsWithFeaturesCount = specModels.count { it.featureInfoAvailable }
+        val featureDiscoveryStage = StageVerificationItem(
+            stageNumber = 4,
+            title = "Feature Discovery",
+            status = when {
+                modelsWithFeaturesCount > 0 -> VerificationStatus.VERIFIED
+                specModels.isNotEmpty() -> VerificationStatus.NOT_VERIFIED
+                else -> VerificationStatus.NOT_VERIFIED
+            },
+            detail = when {
+                modelsWithFeaturesCount > 0 -> "$modelsWithFeaturesCount of ${specModels.size} model(s) exposed parameter metadata."
+                specModels.isNotEmpty() -> "Feature information unavailable for discovered model(s)."
+                else -> "No per-model feature settings found in public pages."
+            },
+        )
+        val nativeUiStage = StageVerificationItem(
+            stageNumber = 5,
+            title = "Native UI Integration",
+            status = when {
+                modelsWithFeaturesCount > 0 -> VerificationStatus.VERIFIED
+                specModels.isNotEmpty() -> VerificationStatus.NOT_VERIFIED
+                else -> VerificationStatus.NOT_VERIFIED
+            },
+            detail = when {
+                modelsWithFeaturesCount > 0 -> "Native selectors dynamically synced with discovered model settings."
+                specModels.isNotEmpty() -> "Models listed with 'Feature information unavailable' (no settings invented)."
+                else -> "Using empty/unverified state until models are discovered."
+            },
+        )
+        val generationStage = StageVerificationItem(
+            stageNumber = 6,
+            title = "Generation Execution Availability",
+            status = if (hasAuthorizedSession) VerificationStatus.VERIFIED else VerificationStatus.PROVIDER_UNAVAILABLE,
+            detail = if (hasAuthorizedSession) {
+                "Authorized native generation mechanism verified."
+            } else {
+                "Unavailable. Public scanning does not provide access to the website's private generation engine."
+            },
+        )
+        val sixStageStatus = SixStageStatus(
+            websiteConnection = websiteConnStage,
+            publicInterfaceScanning = publicScanStage,
+            modelDiscovery = modelDiscoveryStage,
+            featureDiscovery = featureDiscoveryStage,
+            nativeUiIntegration = nativeUiStage,
+            generationExecution = generationStage,
+        )
+
         val integrationMethod = WebsiteIntegrationMethod.NO_AUTHORIZED_API
         val integrationPhase = when {
             specModels.isNotEmpty() -> NativeIntegrationPhase.MODELS_DISCOVERED
             featuresRecreated > 0 -> NativeIntegrationPhase.PARTIALLY_INTEGRATED
-            else -> NativeIntegrationPhase.API_INTEGRATION_REQUIRED
+            else -> NativeIntegrationPhase.ANALYSIS_COMPLETE
         }
 
         val finalAuthState = initialReport.authVerificationState
@@ -415,42 +520,62 @@ object WebsiteScanner {
             authVerificationState = finalAuthState,
             integrationMethod = integrationMethod,
             scanSummary = when {
-                executionWorkflow.supportsAuthorizedExecution ->
-                    "Direct generation workflow detected for ${resolvedSiteName}."
                 specModels.isNotEmpty() ->
-                    "Scanned $pagesAnalyzed public page(s) and discovered ${specModels.size} model spec(s) plus $modulesDiscovered module(s). Open the official website to generate videos, then import them here."
-                featuresRecreated > 0 ->
-                    "Scanned $pagesAnalyzed public page(s) and recreated $featuresRecreated module(s) inside Lufash AI. Open the official website to generate videos, then import them here."
+                    "Scanned $pagesAnalyzed public page(s) and found ${specModels.size} publicly declared model(s) ($modelsWithFeaturesCount with parameter details). Generation execution availability is separate and unavailable."
                 initialReport.botProtectionDetected ->
-                    "The site returned bot protection / access restrictions. Public scan stopped politely without bypassing controls."
+                    "The site returned bot protection / CAPTCHA. Public scan stopped without bypassing controls."
+                jsOnlyDetected ->
+                    "Website reached (HTTP ${pageResponse.code}), but models are rendered client-side with JavaScript and could not be inspected from static HTML."
                 else -> initialReport.scanSummary
             },
         )
 
-        val readinessReport = IntegrationReadinessReport(
-            officialApiSupported = executionWorkflow.supportsAuthorizedExecution || openApiUrl.isNotBlank(),
-            authorizedEmbeddedSupported = false,
-            authorizedSessionSupported = executionWorkflow.supportsAuthorizedExecution,
-            jobStatusRetrievalSupported = executionWorkflow.supportsAuthorizedExecution,
-            videoRetrievalSupported = executionWorkflow.supportsAuthorizedExecution,
-            notificationsSupported = true,
-            readinessSummary = when {
-                hasAuthorizedSession -> "Ready for direct generation and video playback inside Lufash AI."
-                executionWorkflow.supportsAuthorizedExecution -> "Direct workflow available. Complete sign-in to continue."
-                else -> "Website saved. Open it in your external browser to sign in and generate videos, then import them into Lufash AI."
-            },
-            missingCapabilitySummary = "",
+        val readinessItems = ConnectionAndMediaVerifier.buildReadinessItems(
+            snapshot = envSnapshot,
+            publicScanStatus = publicScanStage.status,
+            publicScanDetail = publicScanStage.detail,
+            modelDiscoveryStatus = modelDiscoveryStage.status,
+            modelDiscoveryDetail = modelDiscoveryStage.detail,
+            featureDiscoveryStatus = featureDiscoveryStage.status,
+            featureDiscoveryDetail = featureDiscoveryStage.detail,
         )
+
+        val readinessReport = IntegrationReadinessReport(
+            officialApiSupported = false,
+            authorizedEmbeddedSupported = false,
+            authorizedSessionSupported = hasAuthorizedSession,
+            jobStatusRetrievalSupported = hasAuthorizedSession,
+            videoRetrievalSupported = envSnapshot.documentPickerStatus == VerificationStatus.VERIFIED,
+            notificationsSupported = envSnapshot.notificationPermissionStatus == VerificationStatus.VERIFIED,
+            readinessSummary = when {
+                specModels.isNotEmpty() -> "Website reachable. ${specModels.size} model(s) discovered from public pages. Generation remains unavailable inside Lufash AI."
+                else -> "Website check finished. Each capability below reflects its actual verification result."
+            },
+            missingCapabilitySummary = scanLimitationText,
+            items = readinessItems,
+        )
+
+        val doneAt = System.currentTimeMillis()
+        val scanSucceeded = publicScanStage.status == VerificationStatus.VERIFIED
+        val lastScanLabel = when {
+            scanSucceeded && specModels.isNotEmpty() -> "Scan Complete (${specModels.size} model(s))"
+            scanSucceeded -> "Scan Complete (0 models exposed)"
+            initialReport.botProtectionDetected -> "Blocked by Site Protection"
+            robotsBlocks -> "Restricted by robots.txt"
+            jsOnlyDetected -> "Limited (JavaScript-rendered site)"
+            else -> "Failed (HTTP ${pageResponse.code})"
+        }
+        val lastSuccessMillis = if (scanSucceeded) doneAt else (previousRecord?.lastSuccessfulScanMillis ?: 0L)
 
         val record = WebsiteConnectionRecord(
             websiteUrl = validUrl.fullUrl,
             resolvedUrl = finalReport.resolvedUrl,
             host = finalReport.host,
             websiteName = resolvedSiteName,
-            username = exactUsername, // Strictly case-preserved
+            username = exactUsername,
             integrationMethod = integrationMethod,
             authState = finalAuthState,
-            lastScanMillis = finalReport.scanTimestampMillis,
+            lastScanMillis = doneAt,
             latestReport = finalReport.copy(websiteName = resolvedSiteName),
             previousReport = previousReport,
             lastDiff = diff,
@@ -462,6 +587,12 @@ object WebsiteScanner {
             discoveredModelCount = specModels.size,
             executionWorkflow = executionWorkflow,
             readinessReport = readinessReport,
+            sixStageStatus = sixStageStatus,
+            lastScanStatus = lastScanLabel,
+            lastSuccessfulScanMillis = lastSuccessMillis,
+            modelDiscoveryStatus = "${modelDiscoveryStage.status.label} (${specModels.size})",
+            featureDiscoveryStatus = if (modelsWithFeaturesCount > 0) "Verified ($modelsWithFeaturesCount/${specModels.size})" else "Feature information unavailable",
+            scanLimitation = scanLimitationText,
         )
 
         val connectionRecord = ProviderConnection(
@@ -470,11 +601,11 @@ object WebsiteScanner {
             providerName = resolvedSiteName,
             providerType = ProviderType.PUBLIC_SCANNER,
             apiBaseUrl = baseOrigin,
-            health = ConnectionHealth.ISSUE,
-            authStatus = "Public Scan Complete · Execution Unavailable",
-            lastSuccessfulScanMillis = record.lastScanMillis,
+            health = if (pageResponse.code in 200..399) ConnectionHealth.CONNECTED else ConnectionHealth.ISSUE,
+            authStatus = "Website Reachable · Generation Unavailable",
+            lastSuccessfulScanMillis = lastSuccessMillis,
             modelCount = specModels.size,
-            lastErrorMessage = finalReport.scanSummary,
+            lastErrorMessage = scanLimitationText,
             apiKeyHint = "",
         )
 
@@ -482,15 +613,10 @@ object WebsiteScanner {
         store.saveConnection(connectionRecord)
         store.saveDiscoveredModels(specModels)
 
-        val doneAt = System.currentTimeMillis()
         mark(
             9,
             ScanStageStatus.COMPLETED,
-            when {
-                modelCatalogDiff?.hasChanges == true -> "Readiness report complete · catalog changes detected"
-                executionWorkflow.supportsAuthorizedExecution -> "Readiness report complete"
-                else -> "Ready · Open website in browser & import finished videos"
-            },
+            lastScanLabel,
         )
         emitProgress(
             isRunning = false,

@@ -61,8 +61,10 @@ data class FilmStudioModel(
     val category: String = "",
     val supportedImageFormats: List<String> = emptyList(),
     val maxFileSizeMb: Int? = null,
-    val availabilityStatus: String = "Available",
+    val availabilityStatus: String = "Not Verified",
     val authRequired: Boolean = true,
+    val featureInfoAvailable: Boolean = true,
+    val inspectionLimitation: String = "",
 ) {
     val resolvedCategory: String
         get() = category.ifBlank {
@@ -236,6 +238,16 @@ data class FilmStudioUiState(
     val authStatusMessage: String? = null,
     val modelRegistry: List<RegisteredModelFamily> = emptyList(),
     val modelTimingHistory: Map<String, ModelTimingRecord> = emptyMap(),
+    val connectionVerification: ConnectionVerificationSnapshot = ConnectionVerificationSnapshot(),
+    val sixStageStatus: SixStageStatus = SixStageStatus(),
+    val lastScanStatus: String = "Not Scanned",
+    val lastSuccessfulScanMillis: Long = 0L,
+    val modelDiscoveryStatus: String = "Not Verified",
+    val featureDiscoveryStatus: String = "Not Verified",
+    val scanLimitation: String = "",
+    val isImportingVideo: Boolean = false,
+    val videoImportMessage: String? = null,
+    val videoImportError: String? = null,
 ) {
     val selectedModel: FilmStudioModel?
         get() = models.firstOrNull { it.id == selectedModelId } ?: models.firstOrNull()

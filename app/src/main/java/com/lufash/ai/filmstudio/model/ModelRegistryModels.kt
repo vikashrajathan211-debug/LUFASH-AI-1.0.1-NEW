@@ -10,6 +10,7 @@ import kotlinx.serialization.Serializable
 enum class ModelAvailabilityState(val label: String) {
     AVAILABLE_VERIFIED("Available"),
     UNAVAILABLE_ON_PROVIDER("Unavailable"),
+    NOT_VERIFIED("Not Verified"),
     IMAGE_ONLY_NOT_VIDEO("Image-Only"),
     UPGRADE_REQUIRED("Upgrade Required"),
 }

@@ -81,8 +81,11 @@ data class DetectedWebsiteFeature(
 data class WebsiteModelCapability(
     val id: String,
     val name: String,
+    val version: String = "",
     val isVerifiedFromPublicSpec: Boolean = false,
-    val maxReferenceImages: Int? = null, // null = dynamically governed by connected website
+    val featureInfoAvailable: Boolean = true,
+    val inspectionLimitation: String = "",
+    val maxReferenceImages: Int? = null,
     val supportedImageFormats: List<String> = emptyList(),
     val maxFileSizeMb: Int? = null,
     val supportedDurationsSeconds: List<Int> = emptyList(),
@@ -92,6 +95,8 @@ data class WebsiteModelCapability(
     val supportsLastFrame: Boolean? = null,
     val supportsImageToVideo: Boolean? = null,
     val supportsTextToVideo: Boolean? = null,
+    val supportsNegativePrompt: Boolean? = null,
+    val supportsSeed: Boolean? = null,
     val notes: String = "",
 )
 
@@ -189,15 +194,85 @@ data class DiscoveredExecutionWorkflow(
 }
 
 @Serializable
+enum class VerificationStatus(val label: String) {
+    VERIFIED("Verified"),
+    NOT_VERIFIED("Not Verified"),
+    CONNECTION_FAILED("Connection Failed"),
+    PERMISSION_REQUIRED("Permission Required"),
+    EXTERNAL_BROWSER_REQUIRED("External Browser Required"),
+    PROVIDER_UNAVAILABLE("Provider Unavailable"),
+}
+
+@Serializable
+data class ReadinessItem(
+    val key: String,
+    val label: String,
+    val status: VerificationStatus,
+    val detail: String = "",
+)
+
+@Serializable
+data class StageVerificationItem(
+    val stageNumber: Int,
+    val title: String,
+    val status: VerificationStatus,
+    val detail: String = "",
+)
+
+@Serializable
+data class SixStageStatus(
+    val websiteConnection: StageVerificationItem = StageVerificationItem(1, "Website Connection", VerificationStatus.NOT_VERIFIED, "Not checked yet."),
+    val publicInterfaceScanning: StageVerificationItem = StageVerificationItem(2, "Public Interface Scanning", VerificationStatus.NOT_VERIFIED, "Not scanned yet."),
+    val modelDiscovery: StageVerificationItem = StageVerificationItem(3, "Model Discovery", VerificationStatus.NOT_VERIFIED, "No models scanned yet."),
+    val featureDiscovery: StageVerificationItem = StageVerificationItem(4, "Feature Discovery", VerificationStatus.NOT_VERIFIED, "No features scanned yet."),
+    val nativeUiIntegration: StageVerificationItem = StageVerificationItem(5, "Native UI Integration", VerificationStatus.NOT_VERIFIED, "Waiting for scan results."),
+    val generationExecution: StageVerificationItem = StageVerificationItem(6, "Generation Execution Availability", VerificationStatus.PROVIDER_UNAVAILABLE, "No authorized native generation mechanism connected."),
+) {
+    fun asList(): List<StageVerificationItem> = listOf(
+        websiteConnection,
+        publicInterfaceScanning,
+        modelDiscovery,
+        featureDiscovery,
+        nativeUiIntegration,
+        generationExecution,
+    )
+}
+
+@Serializable
+data class ConnectionVerificationSnapshot(
+    val internetStatus: VerificationStatus = VerificationStatus.NOT_VERIFIED,
+    val internetDetail: String = "Not checked yet.",
+    val websiteStatus: VerificationStatus = VerificationStatus.NOT_VERIFIED,
+    val websiteDetail: String = "Not checked yet.",
+    val websiteHttpCode: Int = 0,
+    val websiteLatencyMs: Long = 0L,
+    val externalBrowserStatus: VerificationStatus = VerificationStatus.NOT_VERIFIED,
+    val externalBrowserDetail: String = "Not checked yet.",
+    val intentHandlingStatus: VerificationStatus = VerificationStatus.NOT_VERIFIED,
+    val intentHandlingDetail: String = "Not checked yet.",
+    val documentPickerStatus: VerificationStatus = VerificationStatus.NOT_VERIFIED,
+    val documentPickerDetail: String = "Not checked yet.",
+    val notificationPermissionStatus: VerificationStatus = VerificationStatus.NOT_VERIFIED,
+    val notificationPermissionDetail: String = "Not checked yet.",
+    val signInStatus: VerificationStatus = VerificationStatus.NOT_VERIFIED,
+    val signInDetail: String = "Sign-in cannot be verified without provider confirmation.",
+    val generationConnectivityStatus: VerificationStatus = VerificationStatus.PROVIDER_UNAVAILABLE,
+    val generationConnectivityDetail: String = "Separate from website accessibility. No authorized native generation mechanism available.",
+    val checkedAtMillis: Long = 0L,
+    val isChecking: Boolean = false,
+)
+
+@Serializable
 data class IntegrationReadinessReport(
     val officialApiSupported: Boolean = false,
     val authorizedEmbeddedSupported: Boolean = false,
     val authorizedSessionSupported: Boolean = false,
     val jobStatusRetrievalSupported: Boolean = false,
     val videoRetrievalSupported: Boolean = false,
-    val notificationsSupported: Boolean = true,
+    val notificationsSupported: Boolean = false,
     val readinessSummary: String = "",
     val missingCapabilitySummary: String = "",
+    val items: List<ReadinessItem> = emptyList(),
 )
 
 @Serializable
@@ -253,6 +328,12 @@ data class WebsiteConnectionRecord(
     val discoveredModelCount: Int = 0,
     val executionWorkflow: DiscoveredExecutionWorkflow? = null,
     val readinessReport: IntegrationReadinessReport? = null,
+    val sixStageStatus: SixStageStatus? = null,
+    val lastScanStatus: String = "Not Scanned",
+    val lastSuccessfulScanMillis: Long = 0L,
+    val modelDiscoveryStatus: String = "Not Verified",
+    val featureDiscoveryStatus: String = "Not Verified",
+    val scanLimitation: String = "",
 ) {
     val isAccountVerified: Boolean
         get() = authState == WebsiteAuthVerificationState.SESSION_AUTHORIZED

@@ -298,6 +298,28 @@ fun FilmStudioWorkspaceScreen(
                 }
 
                 if (selectedModel != null) {
+                    if (!selectedModel.featureInfoAvailable) {
+                        GlassCard(
+                            variant = GlassCardVariant.Warning,
+                            contentPadding = PaddingValues(14.dp),
+                            modifier = Modifier.testTag("workspace_feature_unavailable_card"),
+                        ) {
+                            Text(
+                                text = "Feature information unavailable",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = LufashColors.StatusWarning,
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = selectedModel.inspectionLimitation.ifBlank {
+                                    "Public scanning could not verify duration, resolution, aspect ratio, or image upload settings for ${selectedModel.name}."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LufashColors.InkSecondary,
+                            )
+                        }
+                    }
+
                     // 7. UPLOAD REFERENCE IMAGES (dynamically gated by selectedModel capabilities)
                     if (selectedModel.maxReferenceImages > 0 || selectedModel.supportsFirstFrame || selectedModel.supportsLastFrame) {
                         SectionHeader(
