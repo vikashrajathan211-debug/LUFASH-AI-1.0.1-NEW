@@ -29,6 +29,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.lufash.ai.filmstudio.model.ConnectionWizardStep
 import com.lufash.ai.filmstudio.model.FilmStudioSubRoute
 import com.lufash.ai.filmstudio.viewmodel.FilmStudioViewModel
 import com.lufash.ai.ui.theme.LufashColors
@@ -41,12 +42,16 @@ fun FilmStudioHostScreen(
 ) {
     val state by filmViewModel.uiState.collectAsStateWithLifecycle()
 
-    // Handle system back cleanly across Film Studio sub-routes.
+    // Handle system back cleanly across Film Studio sub-routes and 3-step connection wizard.
     BackHandler {
         when (state.subRoute) {
             FilmStudioSubRoute.RESULT -> filmViewModel.openSubRoute(FilmStudioSubRoute.WORKSPACE)
             FilmStudioSubRoute.LIBRARY -> filmViewModel.openSubRoute(FilmStudioSubRoute.WORKSPACE)
-            FilmStudioSubRoute.CONNECTION -> onExitToMain()
+            FilmStudioSubRoute.CONNECTION -> when (state.connectionStep) {
+                ConnectionWizardStep.SCAN_REPORT -> filmViewModel.setConnectionStep(ConnectionWizardStep.AUTH)
+                ConnectionWizardStep.AUTH -> filmViewModel.setConnectionStep(ConnectionWizardStep.DETAILS)
+                ConnectionWizardStep.DETAILS -> onExitToMain()
+            }
             FilmStudioSubRoute.WORKSPACE -> onExitToMain()
         }
     }

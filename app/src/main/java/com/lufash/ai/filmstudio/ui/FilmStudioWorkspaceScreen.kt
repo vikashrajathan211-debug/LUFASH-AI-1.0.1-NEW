@@ -1,5 +1,7 @@
 package com.lufash.ai.filmstudio.ui
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -37,6 +39,8 @@ import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MovieCreation
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +71,7 @@ import com.lufash.ai.filmstudio.model.ConnectionHealth
 import com.lufash.ai.filmstudio.model.FilmStudioImageItem
 import com.lufash.ai.filmstudio.model.FilmStudioSubRoute
 import com.lufash.ai.filmstudio.model.FilmStudioUiState
+import com.lufash.ai.filmstudio.notifications.VideoNotificationHelper
 import com.lufash.ai.filmstudio.viewmodel.FilmStudioViewModel
 import com.lufash.ai.ui.components.BadgeTone
 import com.lufash.ai.ui.components.DisconnectConfirmDialog
@@ -91,6 +97,17 @@ fun FilmStudioWorkspaceScreen(
     val selectedModel = state.selectedModel
     val maxRefs = selectedModel?.maxReferenceImages ?: 0
     val liveTickMillis by viewModel.liveTickMillis.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var notifGranted by remember { mutableStateOf(VideoNotificationHelper.hasNotificationPermission(context)) }
+    val requestNotifPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        notifGranted = granted
+        viewModel.showToast(
+            if (granted) "Completion notifications enabled."
+            else "Notifications denied — you can enable them in Android Settings.",
+        )
+    }
 
     val pickFirstFrame = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) viewModel.setFirstFrame(uri)
@@ -210,11 +227,55 @@ fun FilmStudioWorkspaceScreen(
                     }
                 }
 
-                // 6. DISCOVERED AI VIDEO MODELS
-                SectionHeader(
-                    title = "DISCOVERED AI VIDEO MODELS",
-                    subtitle = if (state.hasAuthorizedExecutionSession) "${state.models.size} authorized" else "${state.models.size} from public spec",
-                )
+                if (!notifGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    GlassCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = LufashColors.AccentCyan, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "Get notified when videos finish or fail in background.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LufashColors.InkSecondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            GlassGradientButton(
+                                onClick = { requestNotifPermission.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                                variant = GlassButtonVariant.Subtle,
+                                minHeight = 48.dp,
+                                modifier = Modifier.testTag("enable_notifications_button"),
+                            ) {
+                                Text("Enable")
+                            }
+                        }
+                    }
+                }
+
+                // 6. DISCOVERED AI VIDEO MODELS + Rescan Models action
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        SectionHeader(
+                            title = "DISCOVERED AI VIDEO MODELS",
+                            subtitle = if (state.hasAuthorizedExecutionSession) "${state.models.size} authorized" else "${state.models.size} from public spec",
+                        )
+                    }
+                    GlassGradientButton(
+                        onClick = { viewModel.rescanModels() },
+                        enabled = !state.isScanning && !state.isAuthorizingSession,
+                        variant = GlassButtonVariant.Subtle,
+                        minHeight = 48.dp,
+                        modifier = Modifier.testTag("workspace_rescan_models_button"),
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Text("Rescan", maxLines = 1)
+                    }
+                }
                 if (state.models.isEmpty()) {
                     GlassCard(variant = GlassCardVariant.Warning) {
                         Text(

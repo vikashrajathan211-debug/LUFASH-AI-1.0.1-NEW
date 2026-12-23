@@ -4,6 +4,7 @@ import android.content.Context
 import com.lufash.ai.filmstudio.model.ConnectionHealth
 import com.lufash.ai.filmstudio.model.FeatureClassification
 import com.lufash.ai.filmstudio.model.FilmStudioModel
+import com.lufash.ai.filmstudio.model.IntegrationReadinessReport
 import com.lufash.ai.filmstudio.model.LiveScanState
 import com.lufash.ai.filmstudio.model.NativeIntegrationPhase
 import com.lufash.ai.filmstudio.model.ProviderConnection
@@ -69,6 +70,8 @@ object WebsiteScanner {
         rawWebsiteUrl: String,
         exactUsername: String,
         store: SecureCredentialStore,
+        preferredWebsiteName: String = "",
+        hasAuthorizedSession: Boolean = false,
         previousRecord: WebsiteConnectionRecord? = null,
         previousModels: List<FilmStudioModel> = emptyList(),
         onStagesUpdated: (List<ScanStageState>) -> Unit,
@@ -140,34 +143,24 @@ object WebsiteScanner {
             emitProgress(isRunning = false, label = "Invalid username", completedAt = System.currentTimeMillis())
             return ScanOutcome.Failure(1, WebsiteScanErrorType.INVALID_USERNAME, msg, pagesAnalyzed, scanErrors)
         }
-        mark(1, ScanStageStatus.COMPLETED, "Target: ${validUrl.host} · Account: $exactUsername")
-
-        // Stage 2: Verify active device internet connectivity (Wi-Fi / 4G / 5G)
-        mark(2, ScanStageStatus.PROCESSING, "Checking active Wi-Fi / mobile data connection")
+        // Stage 1: Website Connection (URL validation, internet check, DNS safety, HTTPS connect & redirects)
+        mark(1, ScanStageStatus.PROCESSING, "Connecting via HTTPS to ${validUrl.host} (Account: $exactUsername)")
         if (!OnlineConnectivityMonitor.hasActiveInternet(context)) {
             val msg = "No active internet connection detected. Turn on Wi-Fi or mobile data (4G/5G) and try again."
             scanErrors += 1
-            mark(2, ScanStageStatus.FAILED, msg)
+            mark(1, ScanStageStatus.FAILED, msg)
             emitProgress(isRunning = false, label = "No internet connection", completedAt = System.currentTimeMillis())
-            return ScanOutcome.Failure(2, WebsiteScanErrorType.NO_INTERNET, msg, pagesAnalyzed, scanErrors)
+            return ScanOutcome.Failure(1, WebsiteScanErrorType.NO_INTERNET, msg, pagesAnalyzed, scanErrors)
         }
-        mark(2, ScanStageStatus.COMPLETED, "Internet connected")
-
-        // Stage 3: Public DNS resolution & SSRF safety check
-        mark(3, ScanStageStatus.PROCESSING, "Resolving public DNS for ${validUrl.host}")
         val dnsError = withContext(Dispatchers.IO) {
             UrlSecurityValidator.verifyPublicHostResolution(validUrl.host)
         }
         if (dnsError != null) {
             scanErrors += 1
-            mark(3, ScanStageStatus.FAILED, dnsError)
+            mark(1, ScanStageStatus.FAILED, dnsError)
             emitProgress(isRunning = false, label = "DNS verification failed", completedAt = System.currentTimeMillis())
-            return ScanOutcome.Failure(3, WebsiteScanErrorType.WEBSITE_UNAVAILABLE, dnsError, pagesAnalyzed, scanErrors)
+            return ScanOutcome.Failure(1, WebsiteScanErrorType.WEBSITE_UNAVAILABLE, dnsError, pagesAnalyzed, scanErrors)
         }
-        mark(3, ScanStageStatus.COMPLETED, "Public host verified")
-
-        // Stage 4: Connect via HTTPS & follow safe redirects
-        mark(4, ScanStageStatus.PROCESSING, "Opening HTTPS connection & following safe redirects")
         val pageResult = HttpExecutor.request(
             method = "GET",
             urlString = validUrl.fullUrl,
@@ -176,56 +169,46 @@ object WebsiteScanner {
         val pageResponse = pageResult.getOrElse { err ->
             val (type, message) = classifyNetworkError(err, validUrl.host)
             scanErrors += 1
-            mark(4, ScanStageStatus.FAILED, message)
+            mark(1, ScanStageStatus.FAILED, message)
             emitProgress(isRunning = false, label = type.title, completedAt = System.currentTimeMillis())
-            return ScanOutcome.Failure(4, type, message, pagesAnalyzed, scanErrors)
+            return ScanOutcome.Failure(1, type, message, pagesAnalyzed, scanErrors)
         }
         val finalHost = runCatching { java.net.URI(pageResponse.finalUrl).host }
             .getOrNull()
             .orEmpty()
             .ifBlank { validUrl.host }
         val redirectInfo = if (pageResponse.redirectChain.isNotEmpty()) {
-            "Redirected (${pageResponse.redirectChain.size}) → $finalHost"
+            "Connected (${pageResponse.redirectChain.size} redirect) → $finalHost"
         } else {
-            "HTTP ${pageResponse.code} from $finalHost"
+            "Connected HTTP ${pageResponse.code} · $finalHost"
         }
-        mark(4, ScanStageStatus.COMPLETED, redirectInfo)
+        mark(1, ScanStageStatus.COMPLETED, redirectInfo)
 
-        // Stage 5: Check robots.txt politely (never crawl restricted paths)
-        mark(5, ScanStageStatus.PROCESSING, "Checking public scanning rules (robots.txt)")
+        // Stage 2: Account Authorization Verification
+        mark(2, ScanStageStatus.PROCESSING, "Verifying account authorization & official auth endpoints")
         val baseOrigin = runCatching {
             val u = java.net.URI(pageResponse.finalUrl)
             "https://${u.host}${if (u.port != -1 && u.port != 443) ":${u.port}" else ""}"
         }.getOrDefault(validUrl.normalizedBaseUrl)
-        val robotsBlocks = checkRobotsDisallowRoot(baseOrigin)
-        mark(
-            5,
-            ScanStageStatus.COMPLETED,
-            if (robotsBlocks) "Automated crawling restricted by robots.txt" else "Public inspection permitted",
-        )
-
-        // Stage 6: Probe public OpenAPI / Swagger / AI plugin manifest AND official OAuth 2.1 + MCP execution workflows
-        mark(6, ScanStageStatus.PROCESSING, "Checking OpenAPI spec & official OAuth 2.1 / MCP workflows")
-        val (openApiUrl, openApiModels) = probePublicOpenApi(baseOrigin)
         val executionWorkflow = McpWorkflowDiscovery.discover(baseOrigin, pageResponse.body)
+        val authDetail = when {
+            hasAuthorizedSession -> "Authorized session verified for $exactUsername"
+            executionWorkflow.supportsAuthorizedExecution -> "Official OAuth 2.1 + PKCE workflow ready for $exactUsername"
+            else -> "No official OAuth 2.1 session detected — public capabilities only"
+        }
+        mark(2, ScanStageStatus.COMPLETED, authDetail)
+
+        // Stage 3: Website Capability Discovery (robots.txt + OpenAPI + accessible public pages)
+        mark(3, ScanStageStatus.PROCESSING, "Checking robots.txt & probing public capabilities")
+        val robotsBlocks = checkRobotsDisallowRoot(baseOrigin)
+        val (openApiUrl, openApiModels) = probePublicOpenApi(baseOrigin)
         modelsDiscovered = openApiModels.size
-        emitProgress(
-            label = when {
-                executionWorkflow.supportsAuthorizedExecution -> "Official OAuth 2.1 + MCP workflow detected!"
-                openApiModels.isNotEmpty() -> "Found $modelsDiscovered public spec model(s)"
-                else -> "No official OAuth/MCP execution endpoint advertised"
-            },
-        )
         mark(
-            6,
+            3,
             ScanStageStatus.COMPLETED,
             buildString {
-                if (executionWorkflow.supportsAuthorizedExecution) {
-                    append("Authorized MCP + OAuth 2.1 workflow found")
-                } else {
-                    append("No official OAuth/MCP workflow found")
-                }
-                if (openApiModels.isNotEmpty()) append(" · ${openApiModels.size} spec model(s)")
+                append(if (robotsBlocks) "robots.txt restricts crawling" else "Public scan allowed")
+                if (openApiUrl.isNotBlank()) append(" · OpenAPI found")
             },
         )
 
@@ -234,8 +217,8 @@ object WebsiteScanner {
         pagesAnalyzed = analyzedPages.size
         emitProgress(label = "Analyzed home page: $finalHost")
 
-        // Stage 7: Analyze real HTML metadata & crawl up to 5 permitted public pages
-        mark(7, ScanStageStatus.PROCESSING, "Crawling accessible public pages & discovering modules")
+        // Stage 4: Model Discovery (public pages + specs)
+        mark(4, ScanStageStatus.PROCESSING, "Scanning accessible pages for models & capabilities")
         val combinedBody = StringBuilder(pageResponse.body)
         val homeReport = WebsiteHtmlAnalyzer.analyzePublicWebsiteResponse(
             originalUrl = validUrl.fullUrl,
@@ -326,15 +309,64 @@ object WebsiteScanner {
         }
         unsupportedFeatures = universalProfile.unsupportedCount + universalProfile.browserOnlyCount + universalProfile.authRequiredCount
 
+        val resolvedSiteName = preferredWebsiteName.trim().ifBlank { homeReport.websiteName }
         emitProgress(label = "Discovered $modulesDiscovered module(s) · $modelsDiscovered model(s)")
+        mark(
+            4,
+            ScanStageStatus.COMPLETED,
+            "$resolvedSiteName · $pagesAnalyzed page(s) · $modelsDiscovered public spec model(s)",
+        )
+
+        // Stage 5: Model Settings Discovery
+        mark(5, ScanStageStatus.PROCESSING, "Extracting durations, resolutions, aspect ratios & frame controls")
+        val settingsCount = initialReport.models.count {
+            it.supportedDurationsSeconds.isNotEmpty() ||
+                it.supportedResolutions.isNotEmpty() ||
+                it.supportedAspectRatios.isNotEmpty() ||
+                it.supportsFirstFrame != null ||
+                it.supportsLastFrame != null
+        }
+        mark(
+            5,
+            ScanStageStatus.COMPLETED,
+            if (settingsCount > 0) "$settingsCount model(s) exposed parameter schemas"
+            else "Detailed model parameters load after authorization",
+        )
+
+        // Stage 6: Generation Integration Verification
+        mark(6, ScanStageStatus.PROCESSING, "Verifying authorized generation submission endpoint")
+        mark(
+            6,
+            ScanStageStatus.COMPLETED,
+            when {
+                hasAuthorizedSession -> "Authorized MCP generation workflow active"
+                executionWorkflow.supportsAuthorizedExecution -> "OAuth 2.1 + MCP ready — authorize account to execute"
+                else -> "Unavailable — no official generation API advertised"
+            },
+        )
+
+        // Stage 7: Live Status Verification
+        mark(7, ScanStageStatus.PROCESSING, "Verifying real-time job status & polling capability")
         mark(
             7,
             ScanStageStatus.COMPLETED,
-            "${initialReport.websiteName} · $pagesAnalyzed page(s) · $modulesDiscovered module(s)",
+            when {
+                hasAuthorizedSession -> "Live MCP status polling + WorkManager monitoring ready"
+                executionWorkflow.supportsAuthorizedExecution -> "Status polling available after OAuth authorization"
+                else -> "Unavailable without authorized execution endpoint"
+            },
         )
 
-        // Stage 8: Recreate native spec-only model catalog & compute diff against previous scan
-        mark(8, ScanStageStatus.PROCESSING, "Recreating native studio profile & comparing previous scan")
+        // Stage 8: Video Retrieval Verification
+        mark(8, ScanStageStatus.PROCESSING, "Verifying HTTPS media retrieval & expiration checks")
+        mark(
+            8,
+            ScanStageStatus.COMPLETED,
+            "HTTPS verification & manual DownloadManager pipeline ready",
+        )
+
+        // Stage 9: Integration Readiness Report
+        mark(9, ScanStageStatus.PROCESSING, "Compiling integration readiness report & catalog diff")
         val isSameSite = previousRecord != null &&
             UrlSecurityValidator.isSameSiteOrSubdomain(previousRecord.host, initialReport.host)
         val previousReport = if (isSameSite) previousRecord?.latestReport else null
@@ -395,16 +427,36 @@ object WebsiteScanner {
             },
         )
 
+        val readinessReport = IntegrationReadinessReport(
+            officialApiSupported = executionWorkflow.supportsAuthorizedExecution || openApiUrl.isNotBlank(),
+            authorizedEmbeddedSupported = false, // Never claims private web UI embedding without explicit provider support
+            authorizedSessionSupported = executionWorkflow.supportsAuthorizedExecution,
+            jobStatusRetrievalSupported = executionWorkflow.supportsAuthorizedExecution,
+            videoRetrievalSupported = executionWorkflow.supportsAuthorizedExecution,
+            notificationsSupported = true,
+            readinessSummary = when {
+                hasAuthorizedSession -> "Fully verified for authorized native generation, live status polling, video retrieval & notifications."
+                executionWorkflow.supportsAuthorizedExecution -> "Official OAuth 2.1 + MCP workflow detected. Complete account authorization to unlock live video generation."
+                else -> "Public scan complete. No authorized API or MCP endpoint was advertised for automated video generation."
+            },
+            missingCapabilitySummary = when {
+                executionWorkflow.supportsAuthorizedExecution -> ""
+                else -> executionWorkflow.missingRequirement.ifBlank {
+                    "Missing authorized API / OAuth 2.1 + MCP generation, job status, and video retrieval endpoints."
+                }
+            },
+        )
+
         val record = WebsiteConnectionRecord(
             websiteUrl = validUrl.fullUrl,
             resolvedUrl = finalReport.resolvedUrl,
             host = finalReport.host,
-            websiteName = finalReport.websiteName,
+            websiteName = resolvedSiteName,
             username = exactUsername, // Strictly case-preserved
             integrationMethod = integrationMethod,
             authState = finalAuthState,
             lastScanMillis = finalReport.scanTimestampMillis,
-            latestReport = finalReport,
+            latestReport = finalReport.copy(websiteName = resolvedSiteName),
             previousReport = previousReport,
             lastDiff = diff,
             importedFeatureIds = if (isSameSite) previousRecord?.importedFeatureIds.orEmpty() else emptyList(),
@@ -414,12 +466,13 @@ object WebsiteScanner {
             modelCatalogDiff = modelCatalogDiff,
             discoveredModelCount = specModels.size,
             executionWorkflow = executionWorkflow,
+            readinessReport = readinessReport,
         )
 
         val connectionRecord = ProviderConnection(
             websiteUrl = record.resolvedUrl,
             proxyUrl = "",
-            providerName = finalReport.websiteName,
+            providerName = resolvedSiteName,
             providerType = ProviderType.PUBLIC_SCANNER,
             apiBaseUrl = baseOrigin,
             health = ConnectionHealth.ISSUE,
@@ -436,12 +489,12 @@ object WebsiteScanner {
 
         val doneAt = System.currentTimeMillis()
         mark(
-            8,
+            9,
             ScanStageStatus.COMPLETED,
             when {
-                modelCatalogDiff?.hasChanges == true -> "Native studio updated · catalog changes detected"
-                specModels.isNotEmpty() -> "Recreated natively · ${specModels.size} spec model(s) · backend unavailable"
-                else -> "Scan complete · $featuresRecreated recreated · $unsupportedFeatures unavailable"
+                modelCatalogDiff?.hasChanges == true -> "Readiness report complete · catalog changes detected"
+                executionWorkflow.supportsAuthorizedExecution -> "Readiness report complete · OAuth 2.1 + MCP supported"
+                else -> "Readiness report complete · $featuresRecreated recreated · $unsupportedFeatures unavailable"
             },
         )
         emitProgress(

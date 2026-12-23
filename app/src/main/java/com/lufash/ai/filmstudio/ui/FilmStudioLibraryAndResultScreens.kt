@@ -87,6 +87,7 @@ fun FilmStudioResultScreen(
     onSave: (FilmStudioJob) -> Unit,
 ) {
     var playbackError by remember(job?.localId) { mutableStateOf<String?>(null) }
+    var actualDurationLabel by remember(job?.localId) { mutableStateOf("") }
     var reloadNonce by remember { mutableIntStateOf(0) }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -171,21 +172,37 @@ fun FilmStudioResultScreen(
                                             controller.setAnchorView(this)
                                             setMediaController(controller)
                                             setVideoURI(Uri.parse(job.videoUrl))
-                                            setOnErrorListener { _, _, _ ->
-                                                playbackError = "Unable to stream remote video URL."
-                                                true
-                                            }
-                                            setOnPreparedListener { mp ->
-                                                mp.isLooping = false
-                                                start()
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            }
-                        }
-                    }
+                                             setOnErrorListener { _, _, _ ->
+                                                 playbackError = "Unable to play video. The temporary link may have expired or is unreachable — tap Retry or re-sync from Live Monitor."
+                                                 true
+                                             }
+                                             setOnPreparedListener { mp ->
+                                                 mp.isLooping = false
+                                                 if (mp.duration > 0) {
+                                                     actualDurationLabel = formatMediaDurationMs(mp.duration)
+                                                 }
+                                                 start()
+                                             }
+                                         }
+                                     },
+                                     modifier = Modifier.fillMaxSize(),
+                                 )
+                             }
+                         }
+                     }
+
+                     Spacer(modifier = Modifier.height(6.dp))
+                     Text(
+                         text = buildString {
+                             append("Tap video for Play / Pause controls")
+                             if (actualDurationLabel.isNotBlank()) {
+                                 append(" · Duration: ")
+                                 append(actualDurationLabel)
+                             }
+                         },
+                         style = MaterialTheme.typography.labelSmall,
+                         color = LufashColors.InkMuted,
+                     )
 
                     Spacer(modifier = Modifier.height(12.dp))
                     Row(
@@ -224,7 +241,11 @@ fun FilmStudioResultScreen(
                     ) {
                         StatusBadge(text = job.providerName, tone = BadgeTone.Info)
                         StatusBadge(text = job.modelName, tone = BadgeTone.Neutral)
-                        job.durationSeconds?.let { StatusBadge(text = "${it}s", tone = BadgeTone.Neutral) }
+                        if (actualDurationLabel.isNotBlank()) {
+                            StatusBadge(text = actualDurationLabel, tone = BadgeTone.Success)
+                        } else {
+                            job.durationSeconds?.let { StatusBadge(text = "${it}s", tone = BadgeTone.Neutral) }
+                        }
                         if (job.resolution.isNotBlank()) StatusBadge(text = job.resolution, tone = BadgeTone.Neutral)
                         if (job.aspectRatio.isNotBlank()) StatusBadge(text = job.aspectRatio, tone = BadgeTone.Neutral)
                     }
@@ -491,4 +512,11 @@ private fun EmptyLibraryCard(
             )
         }
     }
+}
+
+private fun formatMediaDurationMs(durationMs: Int): String {
+    val totalSeconds = (durationMs / 1000).coerceAtLeast(0)
+    val mins = totalSeconds / 60
+    val secs = totalSeconds % 60
+    return if (mins > 0) "${mins}m ${secs.toString().padStart(2, '0')}s" else "${secs}s"
 }

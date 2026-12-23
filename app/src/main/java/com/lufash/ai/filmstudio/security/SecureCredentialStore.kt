@@ -12,6 +12,7 @@ import com.lufash.ai.filmstudio.model.FilmStudioJob
 import com.lufash.ai.filmstudio.model.FilmStudioModel
 import com.lufash.ai.filmstudio.model.FilmStudioProjectItem
 import com.lufash.ai.filmstudio.model.LiveProcessingJob
+import com.lufash.ai.filmstudio.model.ModelTimingRecord
 import com.lufash.ai.filmstudio.model.PendingMcpOAuthSession
 import com.lufash.ai.filmstudio.model.ProviderConnection
 import com.lufash.ai.filmstudio.model.WebsiteConnectionRecord
@@ -87,6 +88,17 @@ class SecureCredentialStore(context: Context) {
     }
 
     fun loadDownloadHistory(): List<FilmStudioDownloadRecord> = decodeList(KEY_DOWNLOADS)
+
+    fun saveModelTimingHistory(records: Map<String, ModelTimingRecord>) {
+        runCatching {
+            prefs.edit().putString(KEY_MODEL_TIMINGS, json.encodeToString(records)).apply()
+        }
+    }
+
+    fun loadModelTimingHistory(): Map<String, ModelTimingRecord> {
+        val raw = prefs.getString(KEY_MODEL_TIMINGS, null) ?: return emptyMap()
+        return runCatching { json.decodeFromString<Map<String, ModelTimingRecord>>(raw) }.getOrDefault(emptyMap())
+    }
 
     fun saveWebsiteConnectionRecord(record: WebsiteConnectionRecord) {
         runCatching {
@@ -253,6 +265,8 @@ class SecureCredentialStore(context: Context) {
             .remove(KEY_OAUTH_TOKEN_ENDPOINT)
             .remove(KEY_OAUTH_EXPIRES_AT)
             .remove(KEY_VIDOGRID_STATUS)
+            .remove(KEY_ENC_OFFICIAL_DEV_KEY)
+            .remove(KEY_ENC_OFFICIAL_DEV_KEY_IV)
             .apply()
     }
 
@@ -341,5 +355,8 @@ class SecureCredentialStore(context: Context) {
         const val KEY_LIVE_JOBS = "live_processing_jobs_v1"
         const val KEY_PROJECTS = "project_library"
         const val KEY_DOWNLOADS = "download_history"
+        const val KEY_MODEL_TIMINGS = "model_timing_history_v1"
+        const val KEY_ENC_OFFICIAL_DEV_KEY = "enc_official_dev_api_key_v1"
+        const val KEY_ENC_OFFICIAL_DEV_KEY_IV = "enc_official_dev_api_key_iv_v1"
     }
 }

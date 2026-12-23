@@ -196,4 +196,113 @@ object HttpExecutor {
             }
         }
     }
+
+    /**
+     * Verifies a remote HTTPS video URL is accessible, non-empty, and not an expired/HTML error page
+     * before Lufash AI marks a job as VIDEO READY. Uses HEAD with a safe Range GET fallback.
+     */
+    suspend fun probeMedia(urlString: String): Result<MediaProbeResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val validated = UrlSecurityValidator.validateHttpsUrl(urlString)
+            if (validated is UrlValidationResult.Invalid) {
+                return@runCatching MediaProbeResult(
+                    accessible = false,
+                    httpCode = 0,
+                    expired = false,
+                    reason = validated.reason,
+                )
+            }
+            val valid = validated as UrlValidationResult.Valid
+            val hostError = UrlSecurityValidator.verifyPublicHostResolution(valid.host)
+            if (hostError != null) {
+                return@runCatching MediaProbeResult(
+                    accessible = false,
+                    httpCode = 0,
+                    expired = false,
+                    reason = hostError,
+                )
+            }
+
+            fun openProbe(method: String, rangeHeader: String?): MediaProbeResult {
+                var currentUrl = valid.fullUrl
+                var redirects = 0
+                while (true) {
+                    val curVal = UrlSecurityValidator.validateHttpsUrl(currentUrl)
+                    if (curVal is UrlValidationResult.Invalid) {
+                        return MediaProbeResult(false, 0, false, reason = curVal.reason)
+                    }
+                    val cv = curVal as UrlValidationResult.Valid
+                    val hErr = UrlSecurityValidator.verifyPublicHostResolution(cv.host)
+                    if (hErr != null) {
+                        return MediaProbeResult(false, 0, false, reason = hErr)
+                    }
+                    val conn = (URL(cv.fullUrl).openConnection() as? HttpsURLConnection)
+                        ?: return MediaProbeResult(false, 0, false, reason = "Video URL must use HTTPS.")
+                    try {
+                        conn.requestMethod = method
+                        conn.instanceFollowRedirects = false
+                        conn.connectTimeout = CONNECT_TIMEOUT_MS
+                        conn.readTimeout = READ_TIMEOUT_MS
+                        conn.setRequestProperty("User-Agent", "LufashAI/1.0 Android (Video Verifier)")
+                        if (rangeHeader != null) conn.setRequestProperty("Range", rangeHeader)
+                        val code = conn.responseCode
+                        if (code in listOf(301, 302, 303, 307, 308)) {
+                            val loc = conn.getHeaderField("Location")
+                                ?: return MediaProbeResult(false, code, false, reason = "Redirect missing Location.")
+                            if (redirects >= MAX_REDIRECTS) {
+                                return MediaProbeResult(false, code, false, reason = "Too many redirects checking video URL.")
+                            }
+                            currentUrl = URI(cv.fullUrl).resolve(loc).toString()
+                            redirects++
+                            continue
+                        }
+                        val ct = conn.contentType.orEmpty().lowercase()
+                        val clHeader = conn.getHeaderField("Content-Length")?.toLongOrNull()
+                        val crHeader = conn.getHeaderField("Content-Range")
+                        val totalFromRange = crHeader?.substringAfter("/")?.toLongOrNull()
+                        val sizeBytes = totalFromRange ?: clHeader
+                        val expired = code == 403 || code == 404 || code == 410
+                        val looksLikeHtml = ct.startsWith("text/html") || ct.startsWith("application/json")
+                        val ok = (code in 200..299 || code == 206) &&
+                            !looksLikeHtml &&
+                            (sizeBytes == null || sizeBytes > 0L)
+                        val reason = when {
+                            ok -> ""
+                            expired -> "Video link expired or access denied (HTTP $code)."
+                            looksLikeHtml -> "Returned web page/error instead of a video file ($ct)."
+                            sizeBytes == 0L -> "Video file is empty (0 bytes)."
+                            else -> "Video URL returned HTTP $code."
+                        }
+                        return MediaProbeResult(
+                            accessible = ok,
+                            httpCode = code,
+                            expired = expired,
+                            contentType = ct,
+                            contentLengthBytes = sizeBytes,
+                            reason = reason,
+                        )
+                    } finally {
+                        conn.disconnect()
+                    }
+                }
+            }
+
+            val headResult = openProbe("HEAD", null)
+            if (headResult.accessible || headResult.expired || headResult.httpCode in listOf(500, 502, 503)) {
+                headResult
+            } else {
+                // Some CDNs disallow HEAD (405/403-on-HEAD) — retry with safe 1-byte Range GET
+                openProbe("GET", "bytes=0-0")
+            }
+        }
+    }
 }
+
+data class MediaProbeResult(
+    val accessible: Boolean,
+    val httpCode: Int,
+    val expired: Boolean = false,
+    val contentType: String = "",
+    val contentLengthBytes: Long? = null,
+    val reason: String = "",
+)

@@ -179,13 +179,21 @@ enum class FilmStudioSubRoute {
     LIBRARY,
 }
 
+enum class ConnectionWizardStep {
+    DETAILS,
+    AUTH,
+    SCAN_REPORT,
+}
+
 data class FilmStudioUiState(
     val initialized: Boolean = false,
     val subRoute: FilmStudioSubRoute = FilmStudioSubRoute.CONNECTION,
+    val connectionStep: ConnectionWizardStep = ConnectionWizardStep.DETAILS,
     val connection: ProviderConnection? = null,
     val websiteRecord: WebsiteConnectionRecord? = null,
     val showConnectionSheet: Boolean = false,
     val websiteUrlInput: String = "",
+    val websiteNameInput: String = "",
     val websiteUsernameInput: String = "",
     val selectedStudioVersion: String = "WEBSITE_SCANNER",
     val selectedModelCategory: String = "All",
@@ -225,6 +233,8 @@ data class FilmStudioUiState(
     val authorizedSession: AuthorizedSessionStatus? = null,
     val isAuthorizingSession: Boolean = false,
     val authStatusMessage: String? = null,
+    val modelRegistry: List<RegisteredModelFamily> = emptyList(),
+    val modelTimingHistory: Map<String, ModelTimingRecord> = emptyMap(),
 ) {
     val selectedModel: FilmStudioModel?
         get() = models.firstOrNull { it.id == selectedModelId } ?: models.firstOrNull()
@@ -248,12 +258,13 @@ data class FilmStudioUiState(
 }
 
 fun defaultScanStages(): List<ScanStageState> = listOf(
-    ScanStageState(1, "Validating Website Link & Username"),
-    ScanStageState(2, "Checking Internet Connectivity (Wi-Fi / 4G / 5G)"),
-    ScanStageState(3, "Resolving Public DNS & Security Rules"),
-    ScanStageState(4, "Connecting & Following Safe Redirects"),
-    ScanStageState(5, "Checking Public Scanning Policy (robots.txt)"),
-    ScanStageState(6, "Probing Public OpenAPI / App Manifest"),
-    ScanStageState(7, "Crawling Public Pages & Discovering Modules"),
-    ScanStageState(8, "Recreating Native Studio Profile & Checking Diff"),
+    ScanStageState(1, "Website Connection"),
+    ScanStageState(2, "Account Authorization Verification"),
+    ScanStageState(3, "Website Capability Discovery"),
+    ScanStageState(4, "Model Discovery"),
+    ScanStageState(5, "Model Settings Discovery"),
+    ScanStageState(6, "Generation Integration Verification"),
+    ScanStageState(7, "Live Status Verification"),
+    ScanStageState(8, "Video Retrieval Verification"),
+    ScanStageState(9, "Integration Readiness Report"),
 )

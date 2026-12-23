@@ -114,24 +114,45 @@ private fun LiveJobCard(
 ) {
     val endClock = job.completedAtMillis ?: liveTickMillis
     val elapsedLabel = RealTimeJobTracker.formatElapsed(job.startedAtMillis, endClock)
-    val etaLabel = RealTimeJobTracker.formatRemainingSeconds(job.estimatedRemainingSeconds)
+    val etaDisplay = when {
+        job.isTerminal -> null
+        job.estimatedRemainingSeconds != null && job.providerEtaSource == "provider" ->
+            "Est. Remaining: ${RealTimeJobTracker.formatRemainingSeconds(job.estimatedRemainingSeconds) ?: "${job.estimatedRemainingSeconds}s"}"
+        job.estimatedRemainingSeconds != null && job.providerEtaSource == "historical_estimate" ->
+            "Approx. Estimate: ${RealTimeJobTracker.formatRemainingSeconds(job.estimatedRemainingSeconds) ?: "${job.estimatedRemainingSeconds}s"}"
+        else -> "Processing — estimated time unavailable"
+    }
     val queueWaitLabel = job.queueEnteredAtMillis?.let { entered ->
         val queueEnd = job.processingStartedAtMillis ?: endClock
         RealTimeJobTracker.formatElapsed(entered, queueEnd)
     }
+    val lastSyncLabel = if (job.lastSyncedAtMillis > 0L) {
+        val agoSec = ((liveTickMillis - job.lastSyncedAtMillis).coerceAtLeast(0L) / 1000L)
+        if (agoSec < 5L) "Synced just now" else "Last sync: ${agoSec}s ago"
+    } else {
+        null
+    }
 
     val tone = when (job.stage) {
+        LiveGenerationStage.VIDEO_READY,
         LiveGenerationStage.COMPLETED -> BadgeTone.Success
         LiveGenerationStage.FAILED,
+        LiveGenerationStage.TIMEOUT,
         LiveGenerationStage.CANCEL_FAILED -> BadgeTone.Error
+        LiveGenerationStage.SUCCESS_RETRIEVING_VIDEO,
         LiveGenerationStage.CANCEL_REQUESTED,
         LiveGenerationStage.CANCEL_UNAVAILABLE -> BadgeTone.Warning
         LiveGenerationStage.CANCELLED -> BadgeTone.Neutral
-        else -> BadgeTone.Info
+        else -> if (job.networkInterrupted) BadgeTone.Warning else BadgeTone.Info
     }
 
     GlassCard(
-        variant = if (job.isActive) GlassCardVariant.Active else GlassCardVariant.Default,
+        variant = when {
+            job.stage == LiveGenerationStage.FAILED || job.stage == LiveGenerationStage.TIMEOUT -> GlassCardVariant.Error
+            job.networkInterrupted -> GlassCardVariant.Warning
+            job.isActive -> GlassCardVariant.Active
+            else -> GlassCardVariant.Default
+        },
         contentPadding = PaddingValues(14.dp),
     ) {
         Row(
@@ -140,13 +161,13 @@ private fun LiveJobCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             when {
-                job.stage == LiveGenerationStage.COMPLETED -> Icon(
+                job.stage == LiveGenerationStage.VIDEO_READY || job.stage == LiveGenerationStage.COMPLETED -> Icon(
                     Icons.Filled.CheckCircle,
-                    contentDescription = "Completed",
+                    contentDescription = "Video ready",
                     tint = LufashColors.StatusSuccess,
                     modifier = Modifier.size(20.dp),
                 )
-                job.stage == LiveGenerationStage.FAILED || job.stage == LiveGenerationStage.CANCEL_FAILED -> Icon(
+                job.stage == LiveGenerationStage.FAILED || job.stage == LiveGenerationStage.TIMEOUT || job.stage == LiveGenerationStage.CANCEL_FAILED -> Icon(
                     Icons.Filled.Error,
                     contentDescription = "Failed",
                     tint = LufashColors.StatusError,
@@ -161,26 +182,34 @@ private fun LiveJobCard(
                 else -> CircularProgressIndicator(
                     modifier = Modifier.size(18.dp),
                     strokeWidth = 2.dp,
-                    color = LufashColors.AccentViolet,
+                    color = if (job.networkInterrupted) LufashColors.StatusWarning else LufashColors.AccentViolet,
                 )
             }
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = job.modelName,
+                    text = if (job.modelVersion.isNotBlank() && !job.modelName.contains(job.modelVersion, ignoreCase = true)) {
+                        "${job.modelName} (${job.modelVersion})"
+                    } else {
+                        job.modelName
+                    },
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                     color = LufashColors.InkPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val connText = if (job.networkInterrupted) "CONNECTION INTERRUPTED" else job.connectionStatus.ifBlank { "Authorized" }
                 Text(
-                    text = job.providerName,
+                    text = "${job.providerName} · $connText",
                     style = MaterialTheme.typography.labelSmall,
-                    color = LufashColors.InkMuted,
+                    color = if (job.networkInterrupted) LufashColors.StatusWarning else LufashColors.InkMuted,
                 )
             }
 
-            StatusBadge(text = job.stage.label.uppercase(), tone = tone)
+            StatusBadge(
+                text = if (job.networkInterrupted && job.isActive) "INTERRUPTED" else job.stage.label.uppercase(),
+                tone = tone,
+            )
 
             if (job.isTerminal || job.stage == LiveGenerationStage.CANCEL_UNAVAILABLE) {
                 IconButton(
@@ -199,7 +228,7 @@ private fun LiveJobCard(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Live Elapsed Timer Row
+        // Live Elapsed Timer & Honest ETA Row
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -222,19 +251,25 @@ private fun LiveJobCard(
                     color = LufashColors.InkMuted,
                 )
             }
-            if (etaLabel != null) {
+            if (etaDisplay != null) {
                 Text(
-                    text = etaLabel,
+                    text = etaDisplay,
                     style = MaterialTheme.typography.labelSmall,
-                    color = LufashColors.AccentPinkSoft,
+                    color = if (job.providerEtaSource == "provider") LufashColors.AccentCyan else LufashColors.InkMuted,
                 )
             }
         }
 
-        if (job.remoteJobId.isNotBlank()) {
+        // Metadata Row: Job ID, Provider Raw Status, Last Sync
+        val metaParts = buildList {
+            if (job.remoteJobId.isNotBlank()) add("Job ID: ${job.remoteJobId}")
+            if (job.providerStatusRaw.isNotBlank()) add("Provider: ${job.providerStatusRaw}")
+            if (lastSyncLabel != null) add(lastSyncLabel)
+        }
+        if (metaParts.isNotEmpty()) {
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Job ID: ${job.remoteJobId}",
+                text = metaParts.joinToString(" · "),
                 style = MaterialTheme.typography.labelSmall,
                 color = LufashColors.InkMuted,
             )
@@ -249,7 +284,7 @@ private fun LiveJobCard(
             )
         }
 
-        // Only show exact progress bar when actually reported by backend; otherwise indeterminate!
+        // Exact mirrored progress bar ONLY when provider actually reports a percentage; otherwise indeterminate!
         if (job.isActive && !job.networkInterrupted && job.stage != LiveGenerationStage.CANCEL_UNAVAILABLE) {
             Spacer(modifier = Modifier.height(8.dp))
             val pct = job.reportedProgressPercent
@@ -265,8 +300,8 @@ private fun LiveJobCard(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "Reported Progress: $pct%",
-                    style = MaterialTheme.typography.labelSmall,
+                    text = "Verified Provider Progress: $pct%",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = LufashColors.AccentCyan,
                 )
             } else {
@@ -280,11 +315,32 @@ private fun LiveJobCard(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "Live status active (service does not report exact %)",
+                    text = "Live status active (provider does not report exact %)",
                     style = MaterialTheme.typography.labelSmall,
                     color = LufashColors.InkMuted,
                 )
             }
+        }
+
+        // Video retrieval verification status
+        if (job.stage == LiveGenerationStage.SUCCESS_RETRIEVING_VIDEO) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Retrieval Status: Verifying video accessibility before enabling Download…",
+                style = MaterialTheme.typography.labelSmall,
+                color = LufashColors.StatusWarning,
+            )
+        } else if (job.isVideoReadyForDownload) {
+            val sizeKb = job.videoContentLengthBytes?.let { bytes ->
+                if (bytes >= 1_048_576L) String.format(java.util.Locale.US, "%.1f MB", bytes / 1_048_576.0)
+                else "${bytes / 1024L} KB"
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = if (sizeKb != null) "Video Retrieval: Verified ($sizeKb)" else "Video Retrieval: Verified & Ready",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = LufashColors.StatusSuccess,
+            )
         }
 
         // Only show backend-reported resource info
@@ -326,8 +382,9 @@ private fun LiveJobCard(
 
         if (job.errorMessage.isNotBlank() && job.stage != LiveGenerationStage.CANCEL_FAILED) {
             Spacer(modifier = Modifier.height(6.dp))
+            val codePrefix = if (job.errorCode.isNotBlank()) "[${job.errorCode}] " else ""
             Text(
-                text = job.errorMessage,
+                text = "Error: $codePrefix${job.errorMessage}",
                 style = MaterialTheme.typography.labelSmall,
                 color = LufashColors.StatusError,
             )
@@ -335,45 +392,53 @@ private fun LiveJobCard(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Real Action Buttons
-        if (job.stage == LiveGenerationStage.COMPLETED && job.videoUrl.isNotBlank()) {
-            GlassGradientButton(
-                onClick = onOpenCompleted,
-                fullWidth = true,
-                minHeight = 48.dp,
-                modifier = Modifier.testTag("open_completed_job_${job.localId}"),
-            ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("WATCH COMPLETED VIDEO")
+        // Real Action Buttons (Watch/Download active ONLY when video is verified accessible!)
+        when {
+            job.isVideoReadyForDownload -> {
+                GlassGradientButton(
+                    onClick = onOpenCompleted,
+                    fullWidth = true,
+                    minHeight = 48.dp,
+                    modifier = Modifier.testTag("open_completed_job_${job.localId}"),
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("PREVIEW & DOWNLOAD VIDEO")
+                }
             }
-        } else if (job.networkInterrupted && job.remoteJobId.isNotBlank()) {
-            GlassGradientButton(
-                onClick = onResume,
-                variant = GlassButtonVariant.Subtle,
-                fullWidth = true,
-                minHeight = 48.dp,
-                modifier = Modifier.testTag("resume_job_${job.localId}"),
-            ) {
-                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("RETRY STATUS CHECK")
+            (job.networkInterrupted && job.remoteJobId.isNotBlank()) ||
+                (job.retryable && (job.stage == LiveGenerationStage.SUCCESS_RETRIEVING_VIDEO || job.stage == LiveGenerationStage.TIMEOUT)) -> {
+                GlassGradientButton(
+                    onClick = onResume,
+                    variant = GlassButtonVariant.Subtle,
+                    fullWidth = true,
+                    minHeight = 48.dp,
+                    modifier = Modifier.testTag("resume_job_${job.localId}"),
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        if (job.stage == LiveGenerationStage.SUCCESS_RETRIEVING_VIDEO) "RETRY VIDEO RETRIEVAL"
+                        else "RETRY STATUS CHECK"
+                    )
+                }
             }
-        } else if (job.isActive && job.stage != LiveGenerationStage.CANCEL_UNAVAILABLE) {
-            GlassGradientButton(
-                onClick = onCancel,
-                enabled = !job.cancelRequested,
-                variant = GlassButtonVariant.Subtle,
-                fullWidth = true,
-                minHeight = 48.dp,
-                modifier = Modifier.testTag("cancel_job_${job.localId}"),
-            ) {
-                Icon(Icons.Filled.Cancel, contentDescription = null, tint = LufashColors.StatusError, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (job.cancelRequested) "CANCELLING…" else "CANCEL GENERATION",
-                    color = LufashColors.StatusError,
-                )
+            job.isActive && job.stage != LiveGenerationStage.CANCEL_UNAVAILABLE && job.stage != LiveGenerationStage.SUCCESS_RETRIEVING_VIDEO -> {
+                GlassGradientButton(
+                    onClick = onCancel,
+                    enabled = !job.cancelRequested,
+                    variant = GlassButtonVariant.Subtle,
+                    fullWidth = true,
+                    minHeight = 48.dp,
+                    modifier = Modifier.testTag("cancel_job_${job.localId}"),
+                ) {
+                    Icon(Icons.Filled.Cancel, contentDescription = null, tint = LufashColors.StatusError, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (job.cancelRequested) "CANCELLING…" else "CANCEL GENERATION",
+                        color = LufashColors.StatusError,
+                    )
+                }
             }
         }
     }

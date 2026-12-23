@@ -77,18 +77,22 @@ data class UniversalWebsiteProfile(
 @Serializable
 enum class LiveGenerationStage(val label: String) {
     GENERATION_STARTED("Generation Started"),
-    REQUEST_SUBMITTED("Request Submitted"),
+    REQUEST_SUBMITTED("Submitted"),
     REQUEST_ACCEPTED("Request Accepted"),
-    QUEUED("Waiting in Queue"),
-    PROCESSING_STARTED("Processing Started"),
-    RENDERING("Video Rendering"),
-    FINALIZING("Finalizing Video"),
+    QUEUED("Queued"),
+    PROCESSING_STARTED("Processing"),
+    GENERATING("Generating"),
+    RENDERING("Generating"),
+    FINALIZING("Finalizing"),
+    SUCCESS_RETRIEVING_VIDEO("SUCCESS — RETRIEVING VIDEO"),
+    VIDEO_READY("VIDEO READY"),
     COMPLETED("Video Completed"),
-    FAILED("Video Generation Failed"),
+    FAILED("FAILED"),
+    TIMEOUT("TIMEOUT"),
     CANCEL_REQUESTED("Cancellation Requested"),
     CANCEL_UNAVAILABLE("Cancellation Unavailable"),
     CANCEL_FAILED("Cancellation Failed"),
-    CANCELLED("Cancelled (Confirmed)"),
+    CANCELLED("Cancelled"),
 }
 
 @Serializable
@@ -108,8 +112,9 @@ data class LiveJobResourceInfo(
 }
 
 /**
- * Independent live generation job with its own timer, progress, cancellation, and error state.
- * Persists across screen navigation without resetting timers or mixing jobs.
+ * Independent live generation job with its own timer, mirrored progress, retrieval verification,
+ * cancellation, idempotency sequence, and error state.
+ * Persists across screen navigation and app reopen without resetting timers or mixing jobs.
  */
 @Serializable
 data class LiveProcessingJob(
@@ -119,31 +124,51 @@ data class LiveProcessingJob(
     val providerType: ProviderType,
     val modelId: String,
     val modelName: String,
+    val modelVersion: String = "",
     val prompt: String,
     val stage: LiveGenerationStage = LiveGenerationStage.GENERATION_STARTED,
     val stageDetail: String = "",
+    val providerStatusRaw: String = "",
     val reportedProgressPercent: Int? = null, // null when service does not report a percentage
-    val estimatedRemainingSeconds: Int? = null, // null when service does not provide ETA
+    val estimatedRemainingSeconds: Int? = null, // null when neither provider nor verified history provides ETA
+    val providerEtaSource: String = "", // "provider", "historical_estimate", or ""
     val startedAtMillis: Long = System.currentTimeMillis(),
     val queueEnteredAtMillis: Long? = null,
     val processingStartedAtMillis: Long? = null,
+    val lastSyncedAtMillis: Long = 0L,
+    val lastEventSequence: Long = 0L, // prevents stale updates from overwriting newer state
     val completedAtMillis: Long? = null,
     val cancelRequested: Boolean = false,
     val cancelSupported: Boolean = true,
     val cancelStatusMessage: String = "",
     val networkInterrupted: Boolean = false,
     val sessionExpired: Boolean = false,
+    val connectionStatus: String = "",
     val videoUrl: String = "",
+    val videoRetrievalVerified: Boolean = false,
+    val videoContentLengthBytes: Long? = null,
+    val videoDurationLabel: String = "",
+    val videoExpired: Boolean = false,
     val errorMessage: String = "",
+    val errorCode: String = "",
+    val retryable: Boolean = false,
     val resourceInfo: LiveJobResourceInfo = LiveJobResourceInfo(),
     val referenceImageUris: List<String> = emptyList(),
     val firstFrameUri: String? = null,
     val lastFrameUri: String? = null,
 ) {
     val isTerminal: Boolean
-        get() = stage == LiveGenerationStage.COMPLETED ||
+        get() = stage == LiveGenerationStage.VIDEO_READY ||
+            stage == LiveGenerationStage.COMPLETED ||
             stage == LiveGenerationStage.FAILED ||
-            stage == LiveGenerationStage.CANCELLED
+            stage == LiveGenerationStage.CANCELLED ||
+            stage == LiveGenerationStage.TIMEOUT
+
+    val isVideoReadyForDownload: Boolean
+        get() = (stage == LiveGenerationStage.VIDEO_READY || stage == LiveGenerationStage.COMPLETED) &&
+            videoRetrievalVerified &&
+            videoUrl.isNotBlank() &&
+            !videoExpired
 
     val isActive: Boolean
         get() = !isTerminal

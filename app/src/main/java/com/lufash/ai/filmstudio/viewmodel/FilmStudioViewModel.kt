@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import com.lufash.ai.filmstudio.data.ImageImportResult
 import com.lufash.ai.filmstudio.data.ReferenceImageManager
 import com.lufash.ai.filmstudio.model.ConnectionHealth
+import com.lufash.ai.filmstudio.model.ConnectionWizardStep
 import com.lufash.ai.filmstudio.model.FeatureClassification
 import com.lufash.ai.filmstudio.model.FeatureRegistryEntry
 import com.lufash.ai.filmstudio.model.FeatureSupportStatus
@@ -32,13 +33,21 @@ import com.lufash.ai.filmstudio.model.WebsiteAuthVerificationState
 import com.lufash.ai.filmstudio.model.WebsiteIntegrationMethod
 import com.lufash.ai.filmstudio.model.WebsiteScanErrorType
 import com.lufash.ai.filmstudio.model.defaultScanStages
+import com.lufash.ai.filmstudio.network.LiveMirrorEngine
 import com.lufash.ai.filmstudio.network.McpOAuthClient
 import com.lufash.ai.filmstudio.network.McpVideoExecutionClient
+import com.lufash.ai.filmstudio.network.ModelRegistryEngine
+import com.lufash.ai.filmstudio.network.ModelTimingManager
 import com.lufash.ai.filmstudio.network.RealTimeJobTracker
 import com.lufash.ai.filmstudio.network.ScanOutcome
 import com.lufash.ai.filmstudio.network.UrlSecurityValidator
 import com.lufash.ai.filmstudio.network.UrlValidationResult
+import com.lufash.ai.filmstudio.network.VideoExecutionAdapter
+import com.lufash.ai.filmstudio.network.VideoRetrievalManager
+import com.lufash.ai.filmstudio.network.VidoGridMcpAdapter
 import com.lufash.ai.filmstudio.network.WebsiteScanner
+import com.lufash.ai.filmstudio.notifications.VideoJobMonitorWorker
+import com.lufash.ai.filmstudio.notifications.VideoNotificationHelper
 import com.lufash.ai.filmstudio.security.SecureCredentialStore
 import java.net.URI
 import com.lufash.ai.network.ConnectivitySnapshot
@@ -60,10 +69,12 @@ import kotlinx.coroutines.launch
 class FilmStudioViewModel(application: Application) : AndroidViewModel(application) {
     private val store = SecureCredentialStore(application)
     private val connectivityMonitor = OnlineConnectivityMonitor(application)
+    private val executionAdapter: VideoExecutionAdapter = VidoGridMcpAdapter()
 
     private var scanJob: Job? = null
     private var tickerJob: Job? = null
     private var toastJob: Job? = null
+    private var lastHadInternet: Boolean = true
     private val jobPollers = mutableMapOf<String, Job>()
 
     private val _uiState = MutableStateFlow(FilmStudioUiState())
@@ -103,6 +114,7 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
     init {
         connectivityMonitor.start()
         restoreSavedState()
+        observeNetworkRecovery()
     }
 
     override fun onCleared() {
@@ -110,6 +122,25 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
         jobPollers.clear()
         connectivityMonitor.stop()
         super.onCleared()
+    }
+
+    private fun observeNetworkRecovery() {
+        viewModelScope.launch {
+            connectivityMonitor.snapshot.collect { snap ->
+                val returnedOnline = !lastHadInternet && snap.hasInternet
+                lastHadInternet = snap.hasInternet
+                if (returnedOnline) {
+                    val interrupted = _uiState.value.liveJobs.filter {
+                        it.isActive && it.networkInterrupted && it.remoteJobId.isNotBlank()
+                    }
+                    interrupted.forEach { job ->
+                        if (jobPollers[job.localId]?.isActive != true) {
+                            resumeJobPolling(job.localId)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun restoreSavedState() {
@@ -122,24 +153,30 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
         val savedModels = store.loadDiscoveredModels()
         val jobs = store.loadJobsHistory()
         val savedLiveJobs = store.loadLiveJobs()
+        val timingHistory = store.loadModelTimingHistory()
         val library = store.loadProjectLibrary()
         val downloads = store.loadDownloadHistory()
         val draftRefs = store.loadReferenceImagesDraft()
         val draftFirst = store.loadFirstFrameDraft()
         val draftLast = store.loadLastFrameDraft()
         val draftPrompt = store.loadDraftPrompt()
+        val resolvedRegistry = ModelRegistryEngine.resolveRegistry(savedModels)
 
         val firstModel = savedModels.firstOrNull()
         _uiState.update { cur ->
             val base = cur.copy(
                 initialized = true,
                 subRoute = FilmStudioSubRoute.CONNECTION,
+                connectionStep = if (savedRecord != null) ConnectionWizardStep.SCAN_REPORT else ConnectionWizardStep.DETAILS,
                 connection = savedConn,
                 websiteRecord = savedRecord,
                 authorizedSession = savedAuthSession,
                 websiteUrlInput = savedRecord?.websiteUrl ?: savedConn?.websiteUrl.orEmpty(),
+                websiteNameInput = savedRecord?.websiteName ?: savedConn?.providerName.orEmpty(),
                 websiteUsernameInput = savedRecord?.username.orEmpty(),
                 models = savedModels,
+                modelRegistry = resolvedRegistry,
+                modelTimingHistory = timingHistory,
                 referenceImages = draftRefs,
                 firstFrame = draftFirst,
                 lastFrame = draftLast,
@@ -152,6 +189,13 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
             if (firstModel != null) base.applyModelSelection(firstModel) else base
         }
         ensureTickerRunningIfNeeded()
+
+        // Automatically resume live mirror polling for active persisted jobs without resetting timers
+        if (savedAuthSession != null && savedConn?.providerType == ProviderType.MCP_OAUTH) {
+            savedLiveJobs
+                .filter { it.isActive && it.remoteJobId.isNotBlank() && !it.cancelRequested }
+                .forEach { resumeJobPolling(it.localId) }
+        }
     }
 
     fun refreshNetworkStatus() {
@@ -176,11 +220,89 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(websiteUrlInput = value, scanError = null, scanErrorType = null) }
     }
 
+    fun updateWebsiteName(value: String) {
+        _uiState.update { it.copy(websiteNameInput = value, scanError = null, scanErrorType = null) }
+    }
+
     /**
      * Strictly preserves exact spelling and uppercase/lowercase characters.
      */
     fun updateWebsiteUsername(value: String) {
         _uiState.update { it.copy(websiteUsernameInput = value, scanError = null, scanErrorType = null) }
+    }
+
+    fun setConnectionStep(step: ConnectionWizardStep) {
+        _uiState.update { it.copy(connectionStep = step, scanError = null, scanErrorType = null) }
+    }
+
+    fun continueFromDetailsToAuth() {
+        val snap = _uiState.value
+        val urlCheck = UrlSecurityValidator.validateHttpsUrl(snap.websiteUrlInput)
+        if (urlCheck is UrlValidationResult.Invalid) {
+            _uiState.update {
+                it.copy(scanError = urlCheck.reason, scanErrorType = WebsiteScanErrorType.INVALID_URL)
+            }
+            return
+        }
+        val valid = urlCheck as UrlValidationResult.Valid
+        if (snap.websiteUsernameInput.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    scanError = "Enter your username or account email (exact case preserved).",
+                    scanErrorType = WebsiteScanErrorType.INVALID_USERNAME,
+                )
+            }
+            return
+        }
+        val suggestedName = snap.websiteNameInput.trim().ifBlank {
+            valid.host.removePrefix("www.").substringBefore('.').replaceFirstChar { it.uppercase() }
+        }
+        _uiState.update {
+            it.copy(
+                websiteUrlInput = valid.fullUrl,
+                websiteNameInput = suggestedName,
+                scanError = null,
+                scanErrorType = null,
+                connectionStep = ConnectionWizardStep.AUTH,
+            )
+        }
+        // Perform a fast silent capability probe so Step 2 immediately displays real auth options (e.g. OAuth 2.1 + MCP)
+        connectAndScan(moveToScanScreen = false)
+    }
+
+    fun openOfficialWebsiteInCustomTab() {
+        val rawUrl = _uiState.value.websiteRecord?.resolvedUrl?.ifBlank { null }
+            ?: _uiState.value.websiteUrlInput
+        val check = UrlSecurityValidator.validateHttpsUrl(rawUrl)
+        if (check is UrlValidationResult.Invalid) {
+            showToast("Enter a valid HTTPS website URL first.")
+            return
+        }
+        val valid = check as UrlValidationResult.Valid
+        _pendingAuthLaunchUrl.value = valid.fullUrl
+        showToast("Opening official provider site in Android Custom Tabs.")
+    }
+
+    fun rescanModels() {
+        if (_uiState.value.hasAuthorizedExecutionSession) {
+            refreshAuthorizedSessionAndModels()
+        } else {
+            rescanWebsite()
+        }
+    }
+
+    fun openNotificationResult(localId: String) {
+        val live = _uiState.value.liveJobs.firstOrNull { it.localId == localId }
+        if (live != null && live.isVideoReadyForDownload) {
+            openCompletedLiveJob(localId)
+            return
+        }
+        val job = _uiState.value.jobsHistory.firstOrNull { it.localId == localId }
+        if (job != null && job.videoUrl.isNotBlank()) {
+            _uiState.update { it.copy(resultJob = job, subRoute = FilmStudioSubRoute.RESULT) }
+        } else {
+            _uiState.update { it.copy(subRoute = FilmStudioSubRoute.WORKSPACE) }
+        }
     }
 
     fun selectStudioVersion(version: String) {
@@ -199,11 +321,12 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(subRoute = route, showConnectionSheet = false) }
     }
 
-    fun connectAndScan() {
+    fun connectAndScan(moveToScanScreen: Boolean = true) {
         if (_uiState.value.isScanning) return
         val snap = _uiState.value
         val rawUrl = snap.websiteUrlInput
         val exactUsername = snap.websiteUsernameInput // Exact case & spelling preserved
+        val preferredName = snap.websiteNameInput
         val scanStartedAt = System.currentTimeMillis()
 
         scanJob?.cancel()
@@ -211,6 +334,7 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
             connectivityMonitor.refreshNow()
             _uiState.update {
                 it.copy(
+                    connectionStep = if (moveToScanScreen) ConnectionWizardStep.SCAN_REPORT else it.connectionStep,
                     isScanning = true,
                     scanError = null,
                     scanErrorType = null,
@@ -232,6 +356,8 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                         rawWebsiteUrl = rawUrl,
                         exactUsername = exactUsername,
                         store = store,
+                        preferredWebsiteName = preferredName,
+                        hasAuthorizedSession = snap.hasAuthorizedExecutionSession,
                         previousRecord = snap.websiteRecord,
                         previousModels = snap.models,
                         onStagesUpdated = { updatedStages ->
@@ -726,12 +852,14 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
 
+        val resolvedRegistry = ModelRegistryEngine.resolveRegistry(finalModels)
         _uiState.update { cur ->
             val base = cur.copy(
                 authorizedSession = if (inspection.errorMessage.isBlank()) inspection.status else cur.authorizedSession,
                 websiteRecord = updatedRecord ?: cur.websiteRecord,
                 connection = updatedConnection,
                 models = finalModels,
+                modelRegistry = resolvedRegistry,
                 selectedModelId = preservedModel?.id,
                 selectedModelCategory = "All",
                 isAuthorizingSession = false,
@@ -803,10 +931,13 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
             it.copy(
                 connection = null,
                 websiteRecord = null,
+                connectionStep = ConnectionWizardStep.DETAILS,
+                websiteNameInput = "",
                 authorizedSession = null,
                 isAuthorizingSession = false,
                 authStatusMessage = null,
                 models = emptyList(),
+                modelRegistry = emptyList(),
                 selectedModelId = null,
                 selectedModelCategory = "All",
                 scanError = null,
@@ -1070,9 +1201,16 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
             )
             return
         }
-        val model = snap.selectedModel
-        if (model == null) {
-            val msg = "No video model is selected. Sync live models from ${record.websiteName} first."
+        val requiresI2v = snap.generationMode == "IMAGE_TO_VIDEO" ||
+            snap.referenceImages.isNotEmpty() ||
+            snap.firstFrame != null ||
+            snap.lastFrame != null
+        val routedModel = ModelRegistryEngine.validateModelForRouting(
+            selectedModel = snap.selectedModel,
+            liveCatalog = snap.models,
+            requiresImageToVideo = requiresI2v,
+        ).getOrElse { err ->
+            val msg = err.message ?: "Selected model is unavailable."
             _uiState.update { it.copy(generationError = msg) }
             showToast(msg)
             return
@@ -1097,8 +1235,8 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
             localId = localId,
             providerName = record.websiteName,
             providerType = ProviderType.MCP_OAUTH,
-            modelId = model.id,
-            modelName = model.name,
+            modelId = routedModel.id,
+            modelName = routedModel.name,
             modeLabel = snap.generationMode,
             prompt = combinedPrompt,
             negativePrompt = snap.negativePrompt.trim(),
@@ -1119,16 +1257,29 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
             createdAtMillis = now,
             updatedAtMillis = now,
         )
+        val initialEstimate = ModelTimingManager.resolveEstimate(
+            providerEstimatedRemainingSeconds = null,
+            modelId = routedModel.id,
+            modelVersion = routedModel.version,
+            elapsedSeconds = 0,
+            history = snap.modelTimingHistory,
+        )
         val liveJob = LiveProcessingJob(
             localId = localId,
             providerName = record.websiteName,
             providerType = ProviderType.MCP_OAUTH,
-            modelId = model.id,
-            modelName = model.name,
+            modelId = routedModel.id,
+            modelName = routedModel.name,
+            modelVersion = routedModel.version,
             prompt = combinedPrompt,
             stage = LiveGenerationStage.GENERATION_STARTED,
             stageDetail = "Submitting authorized request to ${record.websiteName}…",
+            providerStatusRaw = "submitted",
+            estimatedRemainingSeconds = initialEstimate.remainingSeconds,
+            providerEtaSource = initialEstimate.source,
             startedAtMillis = now,
+            lastSyncedAtMillis = now,
+            connectionStatus = "Connecting",
             cancelSupported = false,
             referenceImageUris = filmJob.referenceImageUris,
             firstFrameUri = filmJob.firstFrameUri,
@@ -1148,48 +1299,60 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
         jobPollers[localId] = viewModelScope.launch {
             try {
                 val accessToken = getValidMcpAccessToken().getOrElse { err ->
-                    markJobFailed(filmJob, liveJob, err.message ?: "Session expired. Please re-authorize.", sessionExpired = true)
+                    val classified = LiveMirrorEngine.classifyError(err)
+                    markJobFailed(filmJob, liveJob, classified.message, sessionExpired = classified.sessionExpired, errorCode = classified.errorCode, retryable = classified.retryable)
                     return@launch
                 }
                 val submittingLive = liveJob.copy(
                     stage = LiveGenerationStage.REQUEST_SUBMITTED,
-                    stageDetail = "Sending prompt & settings to ${record.websiteName} MCP server…",
+                    stageDetail = "Sending original image & prompt to ${record.websiteName} (${routedModel.name})…",
+                    connectionStatus = "Connected",
+                    lastSyncedAtMillis = System.currentTimeMillis(),
                 )
                 upsertLiveJob(submittingLive)
 
-                val submitRes = McpVideoExecutionClient.submitVideoGeneration(
+                val submitRes = executionAdapter.submitJob(
                     context = getApplication(),
                     resourceUrl = session.resourceUrl,
                     accessToken = accessToken,
-                    model = model,
+                    model = routedModel,
                     job = filmJob,
                 ).getOrElse { err ->
-                    val expired = err is SecurityException
-                    markJobFailed(filmJob, submittingLive, err.message ?: "Generation submission failed.", sessionExpired = expired)
+                    val classified = LiveMirrorEngine.classifyError(err)
+                    markJobFailed(filmJob, submittingLive, "${classified.category.label}: ${classified.message}", sessionExpired = classified.sessionExpired, errorCode = classified.errorCode, retryable = classified.retryable)
                     return@launch
                 }
 
-                // Server may return the video immediately or return an async task ID for polling
+                // Server may return the video immediately or return an async task ID for live mirror polling
                 if (submitRes.status == FilmStudioJobStatus.COMPLETED && submitRes.videoUrl.isNotBlank()) {
-                    completeJobWithVideo(filmJob.copy(remoteJobId = submitRes.remoteTaskId), submittingLive.copy(remoteJobId = submitRes.remoteTaskId), submitRes.videoUrl)
+                    verifyAndCompleteJobWithVideo(
+                        filmJob.copy(remoteJobId = submitRes.remoteTaskId),
+                        submittingLive.copy(remoteJobId = submitRes.remoteTaskId),
+                        submitRes.videoUrl,
+                    )
                     return@launch
                 }
 
+                val acceptTime = System.currentTimeMillis()
                 val acceptedJob = filmJob.copy(
                     remoteJobId = submitRes.remoteTaskId,
                     status = FilmStudioJobStatus.QUEUED,
                     statusDetail = submitRes.statusDetail,
-                    updatedAtMillis = System.currentTimeMillis(),
+                    updatedAtMillis = acceptTime,
                 )
                 val acceptedLive = submittingLive.copy(
                     remoteJobId = submitRes.remoteTaskId,
                     stage = LiveGenerationStage.QUEUED,
-                    stageDetail = submitRes.statusDetail.ifBlank { "Accepted by server — waiting in queue…" },
-                    queueEnteredAtMillis = System.currentTimeMillis(),
+                    providerStatusRaw = "queued",
+                    stageDetail = submitRes.statusDetail.ifBlank { "Accepted by ${record.websiteName} — waiting in queue…" },
+                    queueEnteredAtMillis = acceptTime,
+                    lastSyncedAtMillis = acceptTime,
+                    connectionStatus = "Live Polling",
                 )
                 _uiState.update { cur -> cur.copy(activeJob = if (cur.activeJob?.localId == localId) acceptedJob else cur.activeJob) }
                 persistJobInHistory(acceptedJob)
                 upsertLiveJob(acceptedLive)
+                VideoJobMonitorWorker.enqueue(getApplication(), localId, delaySeconds = 15L)
                 pollMcpJobLoop(session.resourceUrl, acceptedJob, acceptedLive)
             } catch (ce: CancellationException) {
                 throw ce
@@ -1207,122 +1370,205 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
         var currentJob = initialJob
         var currentLive = initialLive
         var consecutiveNetworkErrors = 0
-        val maxAttempts = 90 // ~6 minutes at 4s intervals
+        val maxAttempts = 120 // ~8 minutes at 4s intervals
 
         repeat(maxAttempts) {
             delay(4000L)
             val token = getValidMcpAccessToken().getOrElse { err ->
-                markJobFailed(currentJob, currentLive, err.message ?: "Session expired during polling.", sessionExpired = true)
+                val classified = LiveMirrorEngine.classifyError(err)
+                markJobFailed(currentJob, currentLive, classified.message, sessionExpired = classified.sessionExpired, errorCode = classified.errorCode, retryable = false)
                 return
             }
-            val pollRes = McpVideoExecutionClient.pollVideoTask(
+            val pollRes = executionAdapter.pollJob(
                 resourceUrl = resourceUrl,
                 accessToken = token,
                 remoteTaskId = currentJob.remoteJobId,
             )
             pollRes.onSuccess { poll ->
                 consecutiveNetworkErrors = 0
-                when (poll.status) {
-                    FilmStudioJobStatus.COMPLETED -> {
+                val now = System.currentTimeMillis()
+                val mappedStage = LiveMirrorEngine.mapProviderStatusToStage(poll.status, poll.providerStatusRaw)
+                when (mappedStage) {
+                    LiveGenerationStage.SUCCESS_RETRIEVING_VIDEO -> {
                         if (poll.videoUrl.isNotBlank()) {
-                            completeJobWithVideo(currentJob, currentLive, poll.videoUrl)
+                            val retrieving = LiveMirrorEngine.applyIdempotentMirrorUpdate(
+                                current = currentLive,
+                                incomingStage = LiveGenerationStage.SUCCESS_RETRIEVING_VIDEO,
+                                providerStatusRaw = poll.providerStatusRaw.ifBlank { "success" },
+                                stageDetail = "SUCCESS — retrieving and verifying video file…",
+                                reportedProgressPercent = poll.reportedProgressPercent ?: 100,
+                                estimatedRemainingSeconds = 0,
+                                etaSource = if (poll.estimatedRemainingSeconds != null) "provider" else "",
+                                eventSequence = poll.eventSequence,
+                                syncedAtMillis = now,
+                                videoUrl = poll.videoUrl,
+                            )
+                            currentLive = retrieving
+                            upsertLiveJob(retrieving)
+                            verifyAndCompleteJobWithVideo(currentJob, retrieving, poll.videoUrl)
                         } else {
-                            markJobFailed(currentJob, currentLive, "Server marked task completed without returning a video URL.")
+                            markJobFailed(
+                                currentJob,
+                                currentLive,
+                                "Provider reported success without returning a video URL.",
+                                errorCode = "NO_VIDEO_URL",
+                                retryable = true,
+                            )
                         }
                         return
                     }
-                    FilmStudioJobStatus.FAILED -> {
-                        markJobFailed(currentJob, currentLive, poll.errorMessage.ifBlank { poll.statusDetail.ifBlank { "Video generation failed on server." } })
+                    LiveGenerationStage.FAILED -> {
+                        val errText = poll.errorMessage.ifBlank { poll.statusDetail.ifBlank { "Video generation failed on provider." } }
+                        markJobFailed(currentJob, currentLive, errText, errorCode = "PROVIDER_FAILED", retryable = false)
                         return
                     }
-                    FilmStudioJobStatus.CANCELLED -> {
+                    LiveGenerationStage.TIMEOUT -> {
+                        markJobFailed(currentJob, currentLive, poll.errorMessage.ifBlank { "Provider reported generation timeout." }, errorCode = "PROVIDER_TIMEOUT", retryable = true, isTimeoutStage = true)
+                        return
+                    }
+                    LiveGenerationStage.CANCELLED -> {
                         val cancelledLive = RealTimeJobTracker.applyConfirmedCancellation(currentLive, detail = poll.statusDetail.ifBlank { "Cancelled on server." })
-                        val cancelledJob = currentJob.copy(status = FilmStudioJobStatus.CANCELLED, statusDetail = cancelledLive.stageDetail, updatedAtMillis = System.currentTimeMillis())
+                        val cancelledJob = currentJob.copy(status = FilmStudioJobStatus.CANCELLED, statusDetail = cancelledLive.stageDetail, updatedAtMillis = now)
                         persistJobInHistory(cancelledJob)
                         upsertLiveJob(cancelledLive)
                         _uiState.update { cur -> cur.copy(activeJob = if (cur.activeJob?.localId == currentJob.localId) null else cur.activeJob) }
                         return
                     }
                     else -> {
-                        val nextStage = if (poll.status == FilmStudioJobStatus.QUEUED) LiveGenerationStage.QUEUED else LiveGenerationStage.RENDERING
-                        val now = System.currentTimeMillis()
+                        val elapsedSec = ((now - currentLive.startedAtMillis).coerceAtLeast(0L) / 1000L).toInt()
+                        val timing = ModelTimingManager.resolveEstimate(
+                            providerEstimatedRemainingSeconds = poll.estimatedRemainingSeconds,
+                            modelId = currentLive.modelId,
+                            modelVersion = currentLive.modelVersion,
+                            elapsedSeconds = elapsedSec,
+                            history = _uiState.value.modelTimingHistory,
+                        )
+                        val updatedLive = LiveMirrorEngine.applyIdempotentMirrorUpdate(
+                            current = currentLive,
+                            incomingStage = mappedStage,
+                            providerStatusRaw = poll.providerStatusRaw,
+                            stageDetail = poll.statusDetail.ifBlank { mappedStage.label },
+                            reportedProgressPercent = poll.reportedProgressPercent,
+                            estimatedRemainingSeconds = timing.remainingSeconds,
+                            etaSource = timing.source,
+                            eventSequence = poll.eventSequence,
+                            syncedAtMillis = now,
+                        )
+                        currentLive = updatedLive
                         currentJob = currentJob.copy(
                             status = poll.status,
-                            statusDetail = poll.statusDetail,
-                            providerProgressPercent = poll.reportedProgressPercent,
+                            statusDetail = updatedLive.stageDetail,
+                            providerProgressPercent = updatedLive.reportedProgressPercent,
                             updatedAtMillis = now,
                         )
-                        currentLive = currentLive.copy(
-                            stage = nextStage,
-                            stageDetail = poll.statusDetail.ifBlank { nextStage.label },
-                            reportedProgressPercent = poll.reportedProgressPercent,
-                            processingStartedAtMillis = currentLive.processingStartedAtMillis ?: if (nextStage == LiveGenerationStage.RENDERING) now else null,
-                            networkInterrupted = false,
-                        )
                         persistJobInHistory(currentJob)
-                        upsertLiveJob(currentLive)
+                        upsertLiveJob(updatedLive)
                     }
                 }
             }.onFailure { err ->
-                if (err is SecurityException) {
-                    markJobFailed(currentJob, currentLive, err.message ?: "Session expired. Please re-authorize.", sessionExpired = true)
+                val classified = LiveMirrorEngine.classifyError(err)
+                if (classified.sessionExpired) {
+                    markJobFailed(currentJob, currentLive, classified.message, sessionExpired = true, errorCode = classified.errorCode, retryable = false)
                     return
                 }
                 consecutiveNetworkErrors++
                 currentLive = currentLive.copy(
                     networkInterrupted = true,
-                    stageDetail = "Network interrupted while polling (${err.message ?: "retrying"}). Tap Resume to reconnect.",
+                    connectionStatus = "CONNECTION INTERRUPTED",
+                    stageDetail = "Connection interrupted (${classified.message}). Preserving job ID and last verified status — will reconnect automatically.",
                 )
                 upsertLiveJob(currentLive)
-                if (consecutiveNetworkErrors >= 5) {
+                if (consecutiveNetworkErrors >= 6) {
                     return
                 }
             }
         }
-        currentLive = currentLive.copy(
+        val timeoutLive = currentLive.copy(
+            stage = LiveGenerationStage.TIMEOUT,
             networkInterrupted = true,
-            stageDetail = "Still processing on server after timeout window. Tap Resume to check live status again.",
+            connectionStatus = "Polling Window Ended",
+            retryable = true,
+            stageDetail = "Still processing on server after monitoring window. Tap Retry Status Check to re-sync without creating a duplicate job.",
         )
-        upsertLiveJob(currentLive)
+        upsertLiveJob(timeoutLive)
     }
 
-    private fun completeJobWithVideo(
+    private suspend fun verifyAndCompleteJobWithVideo(
         job: FilmStudioJob,
         live: LiveProcessingJob,
         videoUrl: String,
     ) {
-        val urlCheck = UrlSecurityValidator.validateHttpsUrl(videoUrl)
-        if (urlCheck is UrlValidationResult.Invalid) {
-            markJobFailed(job, live, "Server returned an invalid or non-HTTPS video URL: ${urlCheck.reason}")
+        val check = VideoRetrievalManager.verifyVideoAccessible(videoUrl)
+        if (!check.ready) {
+            val now = System.currentTimeMillis()
+            val failStage = if (check.expired) LiveGenerationStage.FAILED else LiveGenerationStage.SUCCESS_RETRIEVING_VIDEO
+            val failedLive = live.copy(
+                stage = failStage,
+                videoUrl = videoUrl,
+                videoRetrievalVerified = false,
+                videoExpired = check.expired,
+                errorMessage = check.errorMessage,
+                errorCode = if (check.expired) "VIDEO_EXPIRED" else "VIDEO_RETRIEVAL_PENDING",
+                retryable = !check.expired,
+                stageDetail = if (check.expired) check.errorMessage else "SUCCESS — RETRIEVING VIDEO (${check.errorMessage})",
+                completedAtMillis = if (check.expired) now else null,
+            )
+            upsertLiveJob(failedLive)
+            if (check.expired) {
+                persistJobInHistory(job.copy(status = FilmStudioJobStatus.FAILED, videoUrl = videoUrl, errorMessage = check.errorMessage, updatedAtMillis = now))
+                _uiState.update { cur -> cur.copy(activeJob = if (cur.activeJob?.localId == job.localId) null else cur.activeJob, generationError = check.errorMessage) }
+            }
+            showToast(if (check.expired) check.errorMessage else "Video not yet accessible — tap Retry to verify.")
             return
         }
+
         val now = System.currentTimeMillis()
+        val elapsedSec = ((now - live.startedAtMillis).coerceAtLeast(0L) / 1000L).toInt()
+        val nextTimings = ModelTimingManager.recordCompletedRun(
+            existing = _uiState.value.modelTimingHistory,
+            modelId = live.modelId,
+            modelVersion = live.modelVersion,
+            durationSeconds = elapsedSec,
+            completedAtMillis = now,
+        )
+        store.saveModelTimingHistory(nextTimings)
+
         val doneJob = job.copy(
             status = FilmStudioJobStatus.COMPLETED,
-            statusDetail = "Video ready",
+            statusDetail = "VIDEO READY",
             videoUrl = videoUrl,
-            providerProgressPercent = 100,
+            providerProgressPercent = live.reportedProgressPercent ?: 100,
             updatedAtMillis = now,
         )
         val doneLive = live.copy(
-            stage = LiveGenerationStage.COMPLETED,
-            stageDetail = "Video ready — saved to Project History.",
+            stage = LiveGenerationStage.VIDEO_READY,
+            stageDetail = "VIDEO READY — verified and saved to Project History.",
             videoUrl = videoUrl,
-            reportedProgressPercent = 100,
+            videoRetrievalVerified = true,
+            videoContentLengthBytes = check.contentLengthBytes,
+            videoExpired = false,
+            errorMessage = "",
+            errorCode = "",
+            retryable = false,
             networkInterrupted = false,
+            connectionStatus = "Connected",
+            lastSyncedAtMillis = now,
             completedAtMillis = now,
         )
         persistJobInHistory(doneJob)
         upsertLiveJob(doneLive)
         saveJobToLibrary(doneJob)
+        VideoJobMonitorWorker.cancel(getApplication(), doneJob.localId)
+        VideoNotificationHelper.notifyVideoReady(getApplication(), doneLive)
         _uiState.update { cur ->
             cur.copy(
+                modelTimingHistory = nextTimings,
                 activeJob = if (cur.activeJob?.localId == doneJob.localId) null else cur.activeJob,
                 resultJob = doneJob,
                 subRoute = FilmStudioSubRoute.RESULT,
             )
         }
-        showToast("Video generated on ${doneJob.providerName}!")
+        showToast("VIDEO READY on ${doneJob.providerName}!")
     }
 
     private fun markJobFailed(
@@ -1330,6 +1576,9 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
         live: LiveProcessingJob,
         errorMessage: String,
         sessionExpired: Boolean = false,
+        errorCode: String = "",
+        retryable: Boolean = false,
+        isTimeoutStage: Boolean = false,
     ) {
         val now = System.currentTimeMillis()
         val failedJob = job.copy(
@@ -1339,14 +1588,20 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
             updatedAtMillis = now,
         )
         val failedLive = live.copy(
-            stage = LiveGenerationStage.FAILED,
+            stage = if (isTimeoutStage) LiveGenerationStage.TIMEOUT else LiveGenerationStage.FAILED,
             stageDetail = errorMessage,
             errorMessage = errorMessage,
+            errorCode = errorCode,
+            retryable = retryable,
             sessionExpired = sessionExpired,
+            connectionStatus = if (sessionExpired) "Session Expired" else "Error",
+            lastSyncedAtMillis = now,
             completedAtMillis = now,
         )
         persistJobInHistory(failedJob)
         upsertLiveJob(failedLive)
+        VideoJobMonitorWorker.cancel(getApplication(), job.localId)
+        VideoNotificationHelper.notifyJobFailed(getApplication(), failedLive, errorMessage)
         _uiState.update { cur ->
             cur.copy(
                 activeJob = if (cur.activeJob?.localId == job.localId) null else cur.activeJob,
@@ -1367,6 +1622,7 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
     fun cancelLiveJob(localId: String) {
         jobPollers[localId]?.cancel()
         jobPollers.remove(localId)
+        VideoJobMonitorWorker.cancel(getApplication(), localId)
         val current = _uiState.value.liveJobs.firstOrNull { it.localId == localId } ?: return
         if (current.isTerminal || current.cancelRequested) return
         val pendingCancel = RealTimeJobTracker.beginCancelRequest(current)
@@ -1391,13 +1647,13 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
     fun resumeJobPolling(localId: String) {
         val snap = _uiState.value
         val live = snap.liveJobs.firstOrNull { it.localId == localId } ?: return
-        if (live.isTerminal) return
+        if (live.stage == LiveGenerationStage.VIDEO_READY || live.stage == LiveGenerationStage.COMPLETED) return
         val session = snap.authorizedSession
-        if (!snap.hasAuthorizedExecutionSession || session == null || live.remoteJobId.isBlank()) {
+        if (!snap.hasAuthorizedExecutionSession || session == null) {
             upsertLiveJob(
                 live.copy(
                     networkInterrupted = false,
-                    stageDetail = "Status polling requires an active authorized session and remote task ID.",
+                    stageDetail = "Status polling requires an active authorized session.",
                 )
             )
             showToast("Authorize your execution session to resume live polling.")
@@ -1416,9 +1672,30 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                 status = FilmStudioJobStatus.PROCESSING,
                 createdAtMillis = live.startedAtMillis,
             )
+
+        // If provider already reported SUCCESS and returned a videoUrl, just re-verify video retrieval!
+        if (live.stage == LiveGenerationStage.SUCCESS_RETRIEVING_VIDEO && live.videoUrl.isNotBlank()) {
+            jobPollers[localId]?.cancel()
+            jobPollers[localId] = viewModelScope.launch {
+                try {
+                    verifyAndCompleteJobWithVideo(historyJob, live, live.videoUrl)
+                } finally {
+                    jobPollers.remove(localId)
+                }
+            }
+            return
+        }
+
+        if (live.remoteJobId.isBlank()) {
+            showToast("No remote job ID recorded for this entry.")
+            return
+        }
+
         val resumed = live.copy(
+            stage = if (live.stage == LiveGenerationStage.TIMEOUT) LiveGenerationStage.PROCESSING_STARTED else live.stage,
             networkInterrupted = false,
-            stageDetail = "Resuming live status check for task ${live.remoteJobId}…",
+            connectionStatus = "Reconnecting…",
+            stageDetail = "Resuming live mirror sync for task ${live.remoteJobId}…",
         )
         upsertLiveJob(resumed)
         jobPollers[localId]?.cancel()
@@ -1548,34 +1825,50 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(resultJob = pseudoJob, subRoute = FilmStudioSubRoute.RESULT) }
     }
 
+    /**
+     * Manual user-initiated download only (never auto-downloads).
+     * Verifies HTTPS validity and probes that temporary/signed video URLs have not expired.
+     */
     fun downloadVideo(job: FilmStudioJob) {
         val check = UrlSecurityValidator.validateHttpsUrl(job.videoUrl)
         if (check is UrlValidationResult.Invalid) {
             showToast("Cannot download video: ${check.reason}")
             return
         }
-        val fileName = "lufash_film_${System.currentTimeMillis()}.mp4"
-        runCatching {
-            val dm = getApplication<Application>().getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            val req = DownloadManager.Request(Uri.parse(job.videoUrl))
-                .setTitle(job.modelName)
-                .setDescription("Downloading Lufash AI video")
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-            val id = dm.enqueue(req)
-            val rec = FilmStudioDownloadRecord(
-                id = "dl_${System.currentTimeMillis()}",
-                fileName = fileName,
-                modelName = job.modelName,
-                videoUrl = job.videoUrl,
-                systemDownloadId = id,
-            )
-            val next = (listOf(rec) + _uiState.value.downloadHistory).take(100)
-            store.saveDownloadHistory(next)
-            _uiState.update { it.copy(downloadHistory = next) }
-            showToast("Download started: $fileName")
-        }.onFailure {
-            showToast("Could not start download: ${it.message ?: "DownloadManager unavailable"}")
+        viewModelScope.launch {
+            val probe = VideoRetrievalManager.verifyVideoAccessible(job.videoUrl)
+            if (!probe.ready) {
+                val msg = if (probe.expired) {
+                    "Video download link has expired. Re-sync or regenerate the video."
+                } else {
+                    "Video file is not accessible yet: ${probe.errorMessage}"
+                }
+                showToast(msg)
+                return@launch
+            }
+            val fileName = "lufash_film_${System.currentTimeMillis()}.mp4"
+            runCatching {
+                val dm = getApplication<Application>().getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                val req = DownloadManager.Request(Uri.parse(job.videoUrl))
+                    .setTitle(job.modelName)
+                    .setDescription("Downloading Lufash AI video")
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                val id = dm.enqueue(req)
+                val rec = FilmStudioDownloadRecord(
+                    id = "dl_${System.currentTimeMillis()}",
+                    fileName = fileName,
+                    modelName = job.modelName,
+                    videoUrl = job.videoUrl,
+                    systemDownloadId = id,
+                )
+                val next = (listOf(rec) + _uiState.value.downloadHistory).take(100)
+                store.saveDownloadHistory(next)
+                _uiState.update { it.copy(downloadHistory = next) }
+                showToast("Download started: $fileName")
+            }.onFailure {
+                showToast("Could not start download: ${it.message ?: "DownloadManager unavailable"}")
+            }
         }
     }
 

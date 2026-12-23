@@ -6,6 +6,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -61,6 +62,7 @@ import com.lufash.ai.auth.WorkflowGatewayResult
 import com.lufash.ai.data.LocalStudioStore
 import com.lufash.ai.data.VideoModels
 import com.lufash.ai.filmstudio.model.FilmStudioSubRoute
+import com.lufash.ai.filmstudio.notifications.VideoNotificationHelper
 import com.lufash.ai.filmstudio.ui.FilmStudioHostScreen
 import com.lufash.ai.filmstudio.viewmodel.FilmStudioViewModel
 import com.lufash.ai.model.GenerationUiState
@@ -127,8 +129,12 @@ class MainActivity : ComponentActivity() {
     private val _oauthCallbackUri = MutableStateFlow<Uri?>(null)
     private val oauthCallbackUri: StateFlow<Uri?> = _oauthCallbackUri.asStateFlow()
 
+    private val _notificationTargetLocalId = MutableStateFlow<String?>(null)
+    private val notificationTargetLocalId: StateFlow<String?> = _notificationTargetLocalId.asStateFlow()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        VideoNotificationHelper.ensureChannel(this)
         handleIncomingOAuthIntent(intent)
         enableEdgeToEdge()
         setContent {
@@ -136,6 +142,8 @@ class MainActivity : ComponentActivity() {
                 LufashRootApp(
                     oauthCallbackUri = oauthCallbackUri,
                     onConsumeOAuthCallback = { _oauthCallbackUri.value = null },
+                    notificationTargetLocalId = notificationTargetLocalId,
+                    onConsumeNotificationTarget = { _notificationTargetLocalId.value = null },
                 )
             }
         }
@@ -148,6 +156,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingOAuthIntent(intent: Intent?) {
+        val localResultId = intent?.getStringExtra(VideoNotificationHelper.EXTRA_OPEN_FILM_RESULT_LOCAL_ID)
+        if (!localResultId.isNullOrBlank()) {
+            _notificationTargetLocalId.value = localResultId
+            return
+        }
+        if (intent?.getBooleanExtra(VideoNotificationHelper.EXTRA_OPEN_FILM_WORKSPACE, false) == true) {
+            _notificationTargetLocalId.value = "__WORKSPACE__"
+            return
+        }
         val data = intent?.data ?: return
         if (data.scheme == "com.aistudio.lufashai.kxqmzp" && data.host == "oauth") {
             _oauthCallbackUri.value = data
@@ -159,6 +176,8 @@ class MainActivity : ComponentActivity() {
 private fun LufashRootApp(
     oauthCallbackUri: StateFlow<Uri?>,
     onConsumeOAuthCallback: () -> Unit,
+    notificationTargetLocalId: StateFlow<String?>,
+    onConsumeNotificationTarget: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -195,16 +214,39 @@ private fun LufashRootApp(
     val filmState by filmViewModel.uiState.collectAsStateWithLifecycle()
     val pendingAuthUrl by filmViewModel.pendingAuthLaunchUrl.collectAsStateWithLifecycle()
     val incomingOAuthUri by oauthCallbackUri.collectAsStateWithLifecycle()
+    val incomingNotifTarget by notificationTargetLocalId.collectAsStateWithLifecycle()
     val navController = rememberNavController()
+
+    LaunchedEffect(incomingNotifTarget) {
+        val target = incomingNotifTarget ?: return@LaunchedEffect
+        onConsumeNotificationTarget()
+        if (target == "__WORKSPACE__") {
+            filmViewModel.openSubRoute(FilmStudioSubRoute.WORKSPACE)
+        } else {
+            filmViewModel.openNotificationResult(target)
+        }
+        navController.navigate(FilmStudioRoute) {
+            launchSingleTop = true
+        }
+    }
 
     LaunchedEffect(pendingAuthUrl) {
         val url = pendingAuthUrl ?: return@LaunchedEffect
         filmViewModel.consumeAuthLaunchUrl()
-        runCatching {
-            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-            context.startActivity(viewIntent)
-        }.onFailure {
-            filmViewModel.showToast("Could not open system browser for OAuth consent.")
+        val parsed = Uri.parse(url)
+        val launched = runCatching {
+            CustomTabsIntent.Builder()
+                .setShowTitle(true)
+                .build()
+                .launchUrl(context, parsed)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, parsed))
+            }.onFailure {
+                filmViewModel.showToast("Could not open Android Custom Tabs or external browser.")
+            }
         }
     }
 

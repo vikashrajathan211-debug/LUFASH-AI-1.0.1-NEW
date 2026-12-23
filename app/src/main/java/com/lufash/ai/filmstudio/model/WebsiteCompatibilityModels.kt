@@ -189,6 +189,18 @@ data class DiscoveredExecutionWorkflow(
 }
 
 @Serializable
+data class IntegrationReadinessReport(
+    val officialApiSupported: Boolean = false,
+    val authorizedEmbeddedSupported: Boolean = false,
+    val authorizedSessionSupported: Boolean = false,
+    val jobStatusRetrievalSupported: Boolean = false,
+    val videoRetrievalSupported: Boolean = false,
+    val notificationsSupported: Boolean = true,
+    val readinessSummary: String = "",
+    val missingCapabilitySummary: String = "",
+)
+
+@Serializable
 data class AuthorizedSessionStatus(
     val host: String,
     val resourceUrl: String,
@@ -240,6 +252,7 @@ data class WebsiteConnectionRecord(
     val modelCatalogDiff: ModelCatalogDiff? = null,
     val discoveredModelCount: Int = 0,
     val executionWorkflow: DiscoveredExecutionWorkflow? = null,
+    val readinessReport: IntegrationReadinessReport? = null,
 ) {
     val isAccountVerified: Boolean
         get() = authState == WebsiteAuthVerificationState.SESSION_AUTHORIZED

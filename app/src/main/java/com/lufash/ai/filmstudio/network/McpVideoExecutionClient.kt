@@ -42,7 +42,10 @@ data class McpSubmitResult(
 data class McpPollResult(
     val status: FilmStudioJobStatus,
     val statusDetail: String,
+    val providerStatusRaw: String = "",
     val reportedProgressPercent: Int? = null,
+    val estimatedRemainingSeconds: Int? = null,
+    val eventSequence: Long = 0L,
     val videoUrl: String = "",
     val errorMessage: String = "",
 )
@@ -197,6 +200,10 @@ object McpVideoExecutionClient {
             }
             job.seed?.let { seed ->
                 if ("seed" in props) put("seed", seed)
+            }
+            when {
+                "idempotency_key" in props -> put("idempotency_key", job.localId)
+                "idempotencyKey" in props -> put("idempotencyKey", job.localId)
             }
 
             // Encode picked reference / keyframe images as compact Base64 data URIs when supported
@@ -534,9 +541,10 @@ object McpVideoExecutionClient {
     internal fun parseTaskStatus(raw: String): McpPollResult {
         val obj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
         if (obj != null) {
-            val statusStr = (obj["status"]?.jsonPrimitive?.contentOrNull
+            val rawStatusStr = (obj["status"]?.jsonPrimitive?.contentOrNull
                 ?: obj["state"]?.jsonPrimitive?.contentOrNull
-                .orEmpty()).lowercase(Locale.US)
+                .orEmpty())
+            val statusStr = rawStatusStr.lowercase(Locale.US)
             val videoUrl = obj["video_url"]?.jsonPrimitive?.contentOrNull
                 ?: obj["output_url"]?.jsonPrimitive?.contentOrNull
                 ?: obj["download_url"]?.jsonPrimitive?.contentOrNull
@@ -544,23 +552,39 @@ object McpVideoExecutionClient {
                 .orEmpty()
             val errorMsg = obj["error"]?.jsonPrimitive?.contentOrNull
                 ?: obj["error_message"]?.jsonPrimitive?.contentOrNull
-                ?: obj["message"]?.jsonPrimitive?.contentOrNull.takeIf { statusStr.contains("fail") }
+                ?: obj["message"]?.jsonPrimitive?.contentOrNull.takeIf { statusStr.contains("fail") || statusStr.contains("error") }
                 .orEmpty()
-            val progress = obj["progress"]?.jsonPrimitive?.intOrNull?.takeIf { it in 0..100 }
+            val progress = (obj["progress"]?.jsonPrimitive?.intOrNull
+                ?: obj["percent"]?.jsonPrimitive?.intOrNull
+                ?: obj["progress_percent"]?.jsonPrimitive?.intOrNull)
+                ?.takeIf { it in 0..100 }
+            val etaSeconds = (obj["estimated_remaining_seconds"]?.jsonPrimitive?.intOrNull
+                ?: obj["eta_seconds"]?.jsonPrimitive?.intOrNull
+                ?: obj["estimated_seconds"]?.jsonPrimitive?.intOrNull
+                ?: obj["eta"]?.jsonPrimitive?.intOrNull)
+                ?.takeIf { it >= 0 }
+            val seq = (obj["sequence"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                ?: obj["event_id"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                ?: obj["updated_at_ms"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                ?: 0L)
             val mapped = when {
-                videoUrl.isNotBlank() && (statusStr.isBlank() || statusStr.contains("complete") || statusStr.contains("succeed") || statusStr.contains("done")) ->
+                videoUrl.isNotBlank() && (statusStr.isBlank() || statusStr.contains("complete") || statusStr.contains("succeed") || statusStr.contains("success") || statusStr.contains("done")) ->
                     FilmStudioJobStatus.COMPLETED
                 statusStr.contains("fail") || statusStr.contains("error") -> FilmStudioJobStatus.FAILED
                 statusStr.contains("cancel") -> FilmStudioJobStatus.CANCELLED
                 statusStr.contains("queue") || statusStr.contains("pend") -> FilmStudioJobStatus.QUEUED
-                statusStr.contains("process") || statusStr.contains("render") || statusStr.contains("run") -> FilmStudioJobStatus.PROCESSING
+                statusStr.contains("process") || statusStr.contains("render") || statusStr.contains("generat") || statusStr.contains("finaliz") || statusStr.contains("run") ->
+                    FilmStudioJobStatus.PROCESSING
                 else -> FilmStudioJobStatus.PROCESSING
             }
             return McpPollResult(
                 status = mapped,
                 statusDetail = obj["status_detail"]?.jsonPrimitive?.contentOrNull
-                    ?: statusStr.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }.ifBlank { "Processing on server" },
+                    ?: rawStatusStr.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }.ifBlank { "Processing on server" },
+                providerStatusRaw = rawStatusStr,
                 reportedProgressPercent = progress,
+                estimatedRemainingSeconds = etaSeconds,
+                eventSequence = seq,
                 videoUrl = videoUrl,
                 errorMessage = errorMsg,
             )
@@ -569,20 +593,32 @@ object McpVideoExecutionClient {
         return McpPollResult(
             status = if (urlMatch.isNotBlank()) FilmStudioJobStatus.COMPLETED else FilmStudioJobStatus.PROCESSING,
             statusDetail = if (urlMatch.isNotBlank()) "Completed" else "Processing on server",
+            providerStatusRaw = if (urlMatch.isNotBlank()) "completed" else "processing",
             videoUrl = urlMatch,
         )
     }
 
+    /**
+     * Reads original reference image bytes unmodified (no compression/resizing/conversion)
+     * and validates supported MIME types before secure transfer.
+     */
     private suspend fun encodeLocalImageAsDataUri(context: Context, uriString: String): String = withContext(Dispatchers.IO) {
         if (uriString.startsWith("https://", ignoreCase = true) || uriString.startsWith("data:", ignoreCase = true)) {
             return@withContext uriString
         }
         val uri = Uri.parse(uriString)
-        val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
+        val mime = (context.contentResolver.getType(uri) ?: "image/jpeg").lowercase(Locale.US)
+        val allowed = setOf("image/jpeg", "image/jpg", "image/png", "image/webp")
+        require(mime in allowed) {
+            "Unsupported image format ($mime). Please use JPEG, PNG, or WebP."
+        }
         val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             ?: throw IllegalStateException("Could not read selected reference image.")
-        require(bytes.size <= 4 * 1024 * 1024) {
-            "Selected reference image exceeds 4 MB limit for authorized inline upload."
+        require(bytes.isNotEmpty()) {
+            "Selected reference image is empty (0 bytes)."
+        }
+        require(bytes.size <= 10 * 1024 * 1024) {
+            "Selected reference image exceeds the 10 MB inline transfer limit."
         }
         val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
         "data:$mime;base64,$encoded"
