@@ -45,7 +45,7 @@ object McpOAuthClient {
     ): Result<McpOAuthStartResult> = runCatching {
         require(workflow.supportsAuthorizedExecution) {
             workflow.missingRequirement.ifBlank {
-                "This website does not advertise an authorized OAuth 2.1 + MCP workflow."
+                "Open this website in your external browser to continue."
             }
         }
         val host = runCatching { URI(workflow.resourceUrl).host }.getOrNull().orEmpty()

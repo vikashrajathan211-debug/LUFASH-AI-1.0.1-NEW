@@ -3,9 +3,13 @@ package com.lufash.ai.filmstudio.viewmodel
 import android.app.Application
 import android.app.DownloadManager
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import androidx.lifecycle.AndroidViewModel
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.viewModelScope
 import com.lufash.ai.filmstudio.data.ImageImportResult
 import com.lufash.ai.filmstudio.data.ReferenceImageManager
@@ -25,11 +29,14 @@ import com.lufash.ai.filmstudio.model.FilmStudioUiState
 import com.lufash.ai.filmstudio.model.LiveGenerationStage
 import com.lufash.ai.filmstudio.model.LiveProcessingJob
 import com.lufash.ai.filmstudio.model.LiveScanState
+import com.lufash.ai.filmstudio.model.ManagedWebsiteEntry
 import com.lufash.ai.filmstudio.model.NativeIntegrationPhase
 import com.lufash.ai.filmstudio.model.ProviderConnection
 import com.lufash.ai.filmstudio.model.ProviderType
 import com.lufash.ai.filmstudio.model.ScanStageStatus
 import com.lufash.ai.filmstudio.model.WebsiteAuthVerificationState
+import com.lufash.ai.filmstudio.model.WebsiteCompatibilityReport
+import com.lufash.ai.filmstudio.model.WebsiteConnectionRecord
 import com.lufash.ai.filmstudio.model.WebsiteIntegrationMethod
 import com.lufash.ai.filmstudio.model.WebsiteScanErrorType
 import com.lufash.ai.filmstudio.model.defaultScanStages
@@ -148,6 +155,7 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
         store.purgeLegacyApiCredentials()
 
         val savedRecord = store.loadWebsiteConnectionRecord()
+        val savedWebsites = store.loadManagedWebsites()
         val savedConn = store.loadConnection()
         val savedAuthSession = store.loadAuthorizedSessionStatus()
         val savedModels = store.loadDiscoveredModels()
@@ -170,6 +178,7 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                 connectionStep = if (savedRecord != null) ConnectionWizardStep.SCAN_REPORT else ConnectionWizardStep.DETAILS,
                 connection = savedConn,
                 websiteRecord = savedRecord,
+                managedWebsites = savedWebsites,
                 authorizedSession = savedAuthSession,
                 websiteUrlInput = savedRecord?.websiteUrl ?: savedConn?.websiteUrl.orEmpty(),
                 websiteNameInput = savedRecord?.websiteName ?: savedConn?.providerName.orEmpty(),
@@ -266,8 +275,224 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                 connectionStep = ConnectionWizardStep.AUTH,
             )
         }
-        // Perform a fast silent capability probe so Step 2 immediately displays real auth options (e.g. OAuth 2.1 + MCP)
+        // Perform a light background check so Step 2 reflects available sign-in options
         connectAndScan(moveToScanScreen = false)
+    }
+
+    fun saveManagedWebsite(name: String, rawUrl: String, username: String = ""): Boolean {
+        val urlCheck = UrlSecurityValidator.validateHttpsUrl(rawUrl)
+        if (urlCheck is UrlValidationResult.Invalid) {
+            _uiState.update {
+                it.copy(scanError = urlCheck.reason, scanErrorType = WebsiteScanErrorType.INVALID_URL)
+            }
+            showToast(urlCheck.reason)
+            return false
+        }
+        val valid = urlCheck as UrlValidationResult.Valid
+        val resolvedName = name.trim().ifBlank {
+            valid.host.removePrefix("www.").substringBefore('.').replaceFirstChar { it.uppercase() }
+        }
+        val now = System.currentTimeMillis()
+        val currentList = _uiState.value.managedWebsites
+        val existing = currentList.firstOrNull { it.url.equals(valid.fullUrl, ignoreCase = true) }
+        val entry = ManagedWebsiteEntry(
+            id = existing?.id ?: "site_$now",
+            name = resolvedName,
+            url = valid.fullUrl,
+            username = username,
+            addedAtMillis = now,
+        )
+        val updatedList = (listOf(entry) + currentList.filterNot { it.id == entry.id }).take(50)
+        store.saveManagedWebsites(updatedList)
+
+        val record = buildManualWebsiteRecord(entry)
+        val conn = ProviderConnection(
+            websiteUrl = entry.url,
+            providerName = entry.name,
+            providerType = ProviderType.PUBLIC_SCANNER,
+            apiBaseUrl = valid.normalizedBaseUrl,
+            health = ConnectionHealth.CONNECTED,
+            authStatus = "Open in External Browser",
+            lastSuccessfulScanMillis = now,
+            modelCount = 0,
+        )
+        store.saveWebsiteConnectionRecord(record)
+        store.saveConnection(conn)
+
+        _uiState.update {
+            it.copy(
+                managedWebsites = updatedList,
+                websiteRecord = record,
+                connection = conn,
+                websiteUrlInput = entry.url,
+                websiteNameInput = entry.name,
+                websiteUsernameInput = entry.username,
+                scanError = null,
+                scanErrorType = null,
+                generationError = null,
+            )
+        }
+        showToast("Saved ${entry.name}. Tap Open Website to sign in and generate videos.")
+        return true
+    }
+
+    fun selectManagedWebsite(entry: ManagedWebsiteEntry) {
+        val now = System.currentTimeMillis()
+        val record = buildManualWebsiteRecord(entry)
+        val validOrigin = (UrlSecurityValidator.validateHttpsUrl(entry.url) as? UrlValidationResult.Valid)?.normalizedBaseUrl.orEmpty()
+        val conn = ProviderConnection(
+            websiteUrl = entry.url,
+            providerName = entry.name,
+            providerType = ProviderType.PUBLIC_SCANNER,
+            apiBaseUrl = validOrigin,
+            health = ConnectionHealth.CONNECTED,
+            authStatus = "Open in External Browser",
+            lastSuccessfulScanMillis = now,
+            modelCount = 0,
+        )
+        store.saveWebsiteConnectionRecord(record)
+        store.saveConnection(conn)
+        _uiState.update {
+            it.copy(
+                websiteRecord = record,
+                connection = conn,
+                websiteUrlInput = entry.url,
+                websiteNameInput = entry.name,
+                websiteUsernameInput = entry.username,
+                scanError = null,
+                scanErrorType = null,
+                generationError = null,
+            )
+        }
+        showToast("Selected ${entry.name}.")
+    }
+
+    fun deleteManagedWebsite(id: String) {
+        val currentList = _uiState.value.managedWebsites
+        val target = currentList.firstOrNull { it.id == id } ?: return
+        val next = currentList.filterNot { it.id == id }
+        store.saveManagedWebsites(next)
+        val clearActive = _uiState.value.websiteRecord?.websiteUrl.equals(target.url, ignoreCase = true)
+        if (clearActive) {
+            store.clearWebsiteConnection()
+        }
+        _uiState.update { cur ->
+            cur.copy(
+                managedWebsites = next,
+                websiteRecord = if (clearActive) null else cur.websiteRecord,
+                connection = if (clearActive) null else cur.connection,
+            )
+        }
+        showToast("Removed ${target.name} from Website Manager.")
+    }
+
+    private fun buildManualWebsiteRecord(entry: ManagedWebsiteEntry): WebsiteConnectionRecord {
+        val valid = UrlSecurityValidator.validateHttpsUrl(entry.url) as? UrlValidationResult.Valid
+        val host = valid?.host ?: entry.url.removePrefix("https://").substringBefore('/')
+        val report = WebsiteCompatibilityReport(
+            websiteUrl = entry.url,
+            resolvedUrl = entry.url,
+            host = host,
+            websiteName = entry.name,
+            scanSummary = "Saved in Website Manager. Open in your external browser to sign in manually and generate videos, then import them here.",
+        )
+        return WebsiteConnectionRecord(
+            websiteUrl = entry.url,
+            resolvedUrl = entry.url,
+            host = host,
+            websiteName = entry.name,
+            username = entry.username,
+            integrationMethod = WebsiteIntegrationMethod.NO_AUTHORIZED_API,
+            authState = WebsiteAuthVerificationState.UNVERIFIED_LOGIN_REQUIRED,
+            lastScanMillis = entry.addedAtMillis,
+            latestReport = report,
+            integrationPhase = NativeIntegrationPhase.PARTIALLY_INTEGRATED,
+        )
+    }
+
+    fun openWebsiteInExternalBrowser(context: Context, rawUrl: String? = null) {
+        val candidate = rawUrl?.takeIf { it.isNotBlank() }
+            ?: _uiState.value.websiteRecord?.resolvedUrl?.takeIf { it.isNotBlank() }
+            ?: _uiState.value.websiteUrlInput
+        val check = UrlSecurityValidator.validateHttpsUrl(candidate)
+        if (check is UrlValidationResult.Invalid) {
+            showToast("Enter a valid HTTPS website URL first.")
+            return
+        }
+        val valid = check as UrlValidationResult.Valid
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(valid.fullUrl)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            context.startActivity(intent)
+        }.onFailure {
+            showToast("Could not open your external browser for ${valid.host}.")
+        }
+    }
+
+    fun importGeneratedVideo(
+        uri: Uri,
+        durationSeconds: Int?,
+        resolution: String,
+        aspectRatio: String,
+        prompt: String,
+        onImported: (() -> Unit)? = null,
+    ) {
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val savedFile = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(ctx.filesDir, "imported_videos").apply { mkdirs() }
+                    val mime = ctx.contentResolver.getType(uri).orEmpty()
+                    val ext = when {
+                        mime.contains("webm", ignoreCase = true) -> "webm"
+                        mime.contains("quicktime", ignoreCase = true) || mime.contains("mov", ignoreCase = true) -> "mov"
+                        else -> "mp4"
+                    }
+                    val dest = File(dir, "lufash_import_${System.currentTimeMillis()}.$ext")
+                    ctx.contentResolver.openInputStream(uri)?.use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output) }
+                    } ?: return@runCatching null
+                    dest
+                }.getOrNull()
+            }
+            if (savedFile == null || !savedFile.exists() || savedFile.length() == 0L) {
+                showToast("Could not import the selected video file.")
+                return@launch
+            }
+            val now = System.currentTimeMillis()
+            val siteName = _uiState.value.websiteRecord?.websiteName
+                ?: _uiState.value.websiteNameInput.ifBlank { "External Website" }
+            val cleanPrompt = prompt.trim().ifBlank { "Imported video from $siteName" }
+            val job = FilmStudioJob(
+                localId = "import_$now",
+                providerName = siteName,
+                providerType = ProviderType.PUBLIC_SCANNER,
+                modelId = "imported_video",
+                modelName = "Imported Video",
+                modeLabel = "IMPORTED",
+                prompt = cleanPrompt,
+                durationSeconds = durationSeconds,
+                resolution = resolution,
+                aspectRatio = aspectRatio,
+                videoUrl = Uri.fromFile(savedFile).toString(),
+                status = FilmStudioJobStatus.COMPLETED,
+                statusDetail = "Imported into Lufash AI",
+                createdAtMillis = now,
+                updatedAtMillis = now,
+            )
+            persistJobInHistory(job)
+            saveJobToLibrary(job)
+            _uiState.update {
+                it.copy(
+                    resultJob = job,
+                    generationError = null,
+                    subRoute = FilmStudioSubRoute.RESULT,
+                )
+            }
+            showToast("Video imported into Lufash AI.")
+            onImported?.invoke()
+        }
     }
 
     fun openOfficialWebsiteInCustomTab() {
@@ -280,7 +505,7 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
         }
         val valid = check as UrlValidationResult.Valid
         _pendingAuthLaunchUrl.value = valid.fullUrl
-        showToast("Opening official provider site in Android Custom Tabs.")
+        showToast("Opening official provider site in your browser.")
     }
 
     fun rescanModels() {
@@ -438,11 +663,7 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
                             )
                             if (preservedModel != null) base.applyModelSelection(preservedModel) else base
                         }
-                        val workflowHint = if (!keepAuthorized && mergedRecord.executionWorkflow?.supportsAuthorizedExecution == true) {
-                            " Official OAuth 2.1 + MCP workflow detected."
-                        } else {
-                            ""
-                        }
+                        val workflowHint = ""
                         val syncMsg = if (mergedRecord.modelCatalogDiff?.hasChanges == true) {
                             " Catalog changes detected."
                         } else {
@@ -586,10 +807,9 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
         }
         val workflow = record.executionWorkflow
         if (workflow == null || !workflow.supportsAuthorizedExecution) {
-            val reason = workflow?.missingRequirement?.ifBlank { null }
-                ?: "No official OAuth 2.1 + MCP execution workflow was detected for ${record.websiteName}. Authenticated browser automation and cookie scraping are not permitted."
+            val reason = "Open ${record.websiteName} in your external browser to sign in manually and continue."
             _uiState.update { it.copy(authStatusMessage = reason, isAuthorizingSession = false) }
-            showToast("No authorized execution workflow available.")
+            showToast("Open the official website in your browser to continue.")
             return
         }
 
@@ -1173,32 +1393,21 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
     fun selectOutputFormat(format: String) = _uiState.update { it.copy(selectedOutputFormat = format) }
 
     /**
-     * Submits a real video generation job through the authorized OAuth 2.1 + MCP backend
-     * when connected. Never fabricates mock videos or progress percentages.
+     * Submits a direct video generation job when an active direct workflow is connected.
+     * Never shows API/MCP error warnings and never fabricates mock videos or progress.
      */
     fun generateCinematicVideo() {
         val snap = _uiState.value
         val record = snap.websiteRecord
         if (record == null) {
-            val msg = "Scan a website first to detect its workflow and recreate supported modules."
-            _uiState.update { it.copy(generationError = msg) }
-            showToast(msg)
+            _uiState.update { it.copy(generationError = null) }
+            showToast("Add or select a website in Website Manager first.")
             return
         }
         val session = snap.authorizedSession
         if (!snap.hasAuthorizedExecutionSession || session == null) {
-            val workflow = record.executionWorkflow
-            val msg = if (workflow?.supportsAuthorizedExecution == true) {
-                "Authorize your ${record.websiteName} session via OAuth 2.1 + MCP in Website Connection to execute real video generation (no password or API key required)."
-            } else {
-                workflow?.missingRequirement?.ifBlank { null }
-                    ?: "Remote video generation is unavailable for ${record.websiteName}. No authorized OAuth 2.1 + MCP execution workflow was detected, and automated browser scraping is not permitted."
-            }
-            _uiState.update { it.copy(generationError = msg) }
-            showToast(
-                if (workflow?.supportsAuthorizedExecution == true) "Authorize OAuth 2.1 session first."
-                else "No authorized execution workflow detected."
-            )
+            _uiState.update { it.copy(generationError = null) }
+            showToast("Open ${record.websiteName} in your browser to generate your video, then import it here.")
             return
         }
         val requiresI2v = snap.generationMode == "IMAGE_TO_VIDEO" ||
@@ -1830,6 +2039,10 @@ class FilmStudioViewModel(application: Application) : AndroidViewModel(applicati
      * Verifies HTTPS validity and probes that temporary/signed video URLs have not expired.
      */
     fun downloadVideo(job: FilmStudioJob) {
+        if (job.videoUrl.startsWith("file://") || job.videoUrl.startsWith("content://")) {
+            showToast("This imported video is already saved locally on your device.")
+            return
+        }
         val check = UrlSecurityValidator.validateHttpsUrl(job.videoUrl)
         if (check is UrlValidationResult.Invalid) {
             showToast("Cannot download video: ${check.reason}")

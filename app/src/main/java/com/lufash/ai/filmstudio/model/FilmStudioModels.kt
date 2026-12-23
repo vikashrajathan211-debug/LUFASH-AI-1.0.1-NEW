@@ -191,6 +191,7 @@ data class FilmStudioUiState(
     val connectionStep: ConnectionWizardStep = ConnectionWizardStep.DETAILS,
     val connection: ProviderConnection? = null,
     val websiteRecord: WebsiteConnectionRecord? = null,
+    val managedWebsites: List<ManagedWebsiteEntry> = emptyList(),
     val showConnectionSheet: Boolean = false,
     val websiteUrlInput: String = "",
     val websiteNameInput: String = "",

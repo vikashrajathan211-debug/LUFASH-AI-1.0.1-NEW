@@ -1,5 +1,8 @@
 package com.lufash.ai.filmstudio.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,6 +40,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LinkOff
@@ -45,6 +49,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SignalCellularAlt
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -63,6 +68,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -150,9 +156,9 @@ fun FilmStudioConnectionScreen(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = when (state.connectionStep) {
-                        ConnectionWizardStep.DETAILS -> "Website Details"
-                        ConnectionWizardStep.AUTH -> "Account Authentication"
-                        ConnectionWizardStep.SCAN_REPORT -> "Deep Website Scanner"
+                        ConnectionWizardStep.DETAILS -> "Website Manager"
+                        ConnectionWizardStep.AUTH -> "Website Sign-In"
+                        ConnectionWizardStep.SCAN_REPORT -> "Website Overview"
                     },
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = LufashColors.InkPrimary,
@@ -349,24 +355,107 @@ private fun StepWebsiteDetails(
     textFieldColors: androidx.compose.material3.TextFieldColors,
     viewModel: FilmStudioViewModel,
 ) {
+    val context = LocalContext.current
+    val pickVideoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importGeneratedVideo(
+                uri = uri,
+                durationSeconds = state.selectedDuration,
+                resolution = state.selectedResolution,
+                aspectRatio = state.selectedAspectRatio,
+                prompt = state.mainPrompt,
+            )
+        }
+    }
+
+    if (state.managedWebsites.isNotEmpty()) {
+        GlassCard(contentPadding = PaddingValues(16.dp)) {
+            Text(
+                text = "Saved Websites",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = LufashColors.InkPrimary,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                state.managedWebsites.forEach { entry ->
+                    val isActive = state.websiteRecord?.websiteUrl.equals(entry.url, ignoreCase = true)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isActive) LufashColors.AccentContainer.copy(alpha = 0.72f) else LufashColors.GlassCool.copy(alpha = 0.6f))
+                            .border(
+                                1.dp,
+                                if (isActive) LufashColors.AccentPink else LufashColors.SlateBorder,
+                                RoundedCornerShape(12.dp),
+                            )
+                            .clickable { viewModel.selectManagedWebsite(entry) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("saved_website_${entry.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = entry.name,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = LufashColors.InkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = entry.url,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LufashColors.InkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(
+                            onClick = { viewModel.openWebsiteInExternalBrowser(context, entry.url) },
+                            modifier = Modifier.testTag("open_saved_website_${entry.id}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = "Open ${entry.name} in browser",
+                                tint = LufashColors.AccentPinkSoft,
+                            )
+                        }
+                        IconButton(
+                            onClick = { viewModel.deleteManagedWebsite(entry.id) },
+                            modifier = Modifier.testTag("delete_saved_website_${entry.id}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Delete,
+                                contentDescription = "Remove ${entry.name}",
+                                tint = LufashColors.StatusError,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     GlassCard(variant = GlassCardVariant.Active, contentPadding = PaddingValues(18.dp)) {
         Text(
-            text = "Connect External AI Website",
+            text = "Add or Open Website",
             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
             color = LufashColors.InkPrimary,
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "Enter any supported HTTPS video-generation website, give it a name, and add your account username or email. Never enter your Google password.",
+            text = "Save a website name and URL, open it in your external Android browser to sign in manually (or with Google Sign-In when available), generate your video there, then return to Lufash AI to import it.",
             style = MaterialTheme.typography.bodySmall,
             color = LufashColors.InkSecondary,
         )
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Quick-fill chip for initial VidoGrid config (user can enter any other URL freely)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             GlassChipPill(
-                label = "VidoGrid (Initial Config)",
+                label = "VidoGrid",
                 active = state.websiteUrlInput.contains("vidogrid.net", ignoreCase = true),
                 onClick = {
                     viewModel.updateWebsiteUrl("https://vidogrid.net")
@@ -416,8 +505,8 @@ private fun StepWebsiteDetails(
         OutlinedTextField(
             value = state.websiteUsernameInput,
             onValueChange = { viewModel.updateWebsiteUsername(it) },
-            label = { Text("Username / Account Email") },
-            placeholder = { Text("Enter username or account email") },
+            label = { Text("Username / Account Email (optional)") },
+            placeholder = { Text("Your note for which account you use") },
             leadingIcon = { Icon(Icons.Filled.AccountCircle, contentDescription = null, tint = LufashColors.AccentViolet) },
             trailingIcon = {
                 if (state.websiteUsernameInput.isNotEmpty()) {
@@ -428,7 +517,7 @@ private fun StepWebsiteDetails(
             },
             supportingText = {
                 Text(
-                    "Exact spelling and case are preserved. Never enter your password.",
+                    "Sign in manually on the official website — never enter passwords here.",
                     style = MaterialTheme.typography.labelSmall,
                     color = LufashColors.InkMuted,
                 )
@@ -448,12 +537,55 @@ private fun StepWebsiteDetails(
 
         Spacer(modifier = Modifier.height(16.dp))
         GlassGradientButton(
-            onClick = { viewModel.continueFromDetailsToAuth() },
+            onClick = {
+                viewModel.saveManagedWebsite(
+                    name = state.websiteNameInput,
+                    rawUrl = state.websiteUrlInput,
+                    username = state.websiteUsernameInput,
+                )
+            },
             fullWidth = true,
             minHeight = 52.dp,
-            modifier = Modifier.testTag("connect_and_continue_button"),
+            modifier = Modifier.testTag("save_website_button"),
         ) {
-            Text("CONNECT & CONTINUE")
+            Text("SAVE WEBSITE")
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        GlassGradientButton(
+            onClick = {
+                if (state.websiteUrlInput.isNotBlank()) {
+                    viewModel.saveManagedWebsite(
+                        name = state.websiteNameInput,
+                        rawUrl = state.websiteUrlInput,
+                        username = state.websiteUsernameInput,
+                    )
+                }
+                viewModel.openWebsiteInExternalBrowser(context)
+            },
+            variant = GlassButtonVariant.Subtle,
+            fullWidth = true,
+            minHeight = 48.dp,
+            modifier = Modifier.testTag("open_external_browser_button"),
+        ) {
+            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text("OPEN IN EXTERNAL BROWSER")
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        GlassGradientButton(
+            onClick = {
+                pickVideoLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                )
+            },
+            variant = GlassButtonVariant.Subtle,
+            fullWidth = true,
+            minHeight = 48.dp,
+            modifier = Modifier.testTag("manager_import_video_button"),
+        ) {
+            Icon(Icons.Filled.VideoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text("IMPORT GENERATED VIDEO")
         }
     }
 }
@@ -468,15 +600,16 @@ private fun StepAccountAuth(
     val supportsOAuth = workflow?.supportsAuthorizedExecution == true
     val isConnected = state.hasAuthorizedExecutionSession
 
+    val context = LocalContext.current
     GlassCard(variant = if (isConnected) GlassCardVariant.Active else GlassCardVariant.Default, contentPadding = PaddingValues(18.dp)) {
         Text(
-            text = "Secure Account Authorization",
+            text = "Open Official Website",
             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
             color = LufashColors.InkPrimary,
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "${state.websiteNameInput.ifBlank { "External Site" }} · ${state.websiteUsernameInput}",
+            text = "${state.websiteNameInput.ifBlank { "External Site" }} · ${state.websiteUsernameInput.ifBlank { "Manual Sign-In" }}",
             style = MaterialTheme.typography.labelSmall,
             color = LufashColors.AccentCyan,
         )
@@ -494,58 +627,40 @@ private fun StepAccountAuth(
         ) {
             Icon(Icons.Filled.Security, contentDescription = null, tint = LufashColors.StatusSuccess, modifier = Modifier.size(18.dp))
             Text(
-                text = "Lufash AI is fully native — no WebView, no API key entry, and no password collection. Official sign-in opens safely in Android Custom Tabs or your external browser.",
+                text = "Open the official website in your external Android browser to sign in manually using your username/password or Google Sign-In when available, then return to Lufash AI.",
                 style = MaterialTheme.typography.bodySmall,
                 color = LufashColors.InkSecondary,
             )
         }
 
         Spacer(modifier = Modifier.height(14.dp))
-        Text(
-            text = "Official Provider Sign-In",
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-            color = LufashColors.InkPrimary,
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = when {
-                isConnected -> "Authorized via ${state.authorizedSession?.authMethod ?: "OAuth 2.1 + PKCE"} (${state.authorizedSession?.planName ?: "Active"}). Return-to-app session is encrypted in Android Keystore."
-                state.isScanning -> "Checking official authorization endpoints on ${state.websiteNameInput}…"
-                supportsOAuth -> "Official OAuth 2.1 + PKCE sign-in is supported. Approve once in Android Custom Tabs (Google Sign-In or website login) and return automatically to Lufash AI."
-                else -> workflow?.missingRequirement?.ifBlank { null }
-                    ?: "This provider does not advertise an authorized native return-to-app login (OAuth 2.1). You can open the official website in Android Custom Tabs to manage your account directly, while native automated generation stays disabled until supported."
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = if (isConnected) LufashColors.StatusSuccess else LufashColors.InkSecondary,
-        )
-        Spacer(modifier = Modifier.height(12.dp))
+        GlassGradientButton(
+            onClick = { viewModel.openWebsiteInExternalBrowser(context) },
+            fullWidth = true,
+            minHeight = 50.dp,
+            modifier = Modifier.testTag("open_official_site_external_browser_button"),
+        ) {
+            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text("OPEN WEBSITE IN BROWSER")
+        }
 
         if (supportsOAuth) {
+            Spacer(modifier = Modifier.height(10.dp))
             GlassGradientButton(
                 onClick = { viewModel.startAuthorizedSession() },
                 enabled = !state.isAuthorizingSession,
+                variant = GlassButtonVariant.Subtle,
                 fullWidth = true,
-                minHeight = 50.dp,
+                minHeight = 48.dp,
                 modifier = Modifier.testTag("authorize_mcp_session_button"),
             ) {
                 if (state.isAuthorizingSession) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), color = LufashColors.GlassWhite, strokeWidth = 2.dp)
-                    Text("OPENING CUSTOM TABS…")
+                    Text("OPENING BROWSER…")
                 } else {
                     Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Text(if (isConnected) "RE-AUTHORIZE IN CUSTOM TABS" else "SIGN IN WITH CUSTOM TABS")
+                    Text(if (isConnected) "RE-SIGN IN" else "SIGN IN")
                 }
-            }
-        } else {
-            GlassGradientButton(
-                onClick = { viewModel.openOfficialWebsiteInCustomTab() },
-                variant = GlassButtonVariant.Subtle,
-                fullWidth = true,
-                minHeight = 48.dp,
-                modifier = Modifier.testTag("open_official_site_custom_tab_button"),
-            ) {
-                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text("OPEN OFFICIAL SITE (CUSTOM TABS)")
             }
         }
 
@@ -823,20 +938,10 @@ private fun IntegrationReadinessCard(
         )
         Spacer(modifier = Modifier.height(10.dp))
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            CapabilityRow("Official OAuth 2.1 + MCP Sign-In", readiness.officialApiSupported)
             CapabilityRow("Native UI Only (No WebView)", true)
-            CapabilityRow("Authorized Session Integration", readiness.authorizedSessionSupported)
-            CapabilityRow("Job Status Retrieval", readiness.jobStatusRetrievalSupported)
-            CapabilityRow("Video Retrieval & Verification", readiness.videoRetrievalSupported)
+            CapabilityRow("External Browser Sign-In", true)
+            CapabilityRow("Video Import & Playback", true)
             CapabilityRow("Android Notifications", readiness.notificationsSupported)
-        }
-        if (readiness.missingCapabilitySummary.isNotBlank()) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = readiness.missingCapabilitySummary,
-                style = MaterialTheme.typography.labelSmall,
-                color = LufashColors.StatusWarning,
-            )
         }
     }
 }

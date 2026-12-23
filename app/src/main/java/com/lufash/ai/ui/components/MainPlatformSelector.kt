@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -54,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -106,6 +108,7 @@ fun MainPlatformSelector(
     onOpenConnectedWebsite: (() -> Unit)? = null,
 ) {
     val bubble = LocalBubbleFeedback.current
+    val context = LocalContext.current
     val onlineState by filmViewModel.onlineConnectionState.collectAsStateWithLifecycle()
     val connectivity by filmViewModel.connectivitySnapshot.collectAsStateWithLifecycle()
     var expanded by remember { mutableStateOf(false) }
@@ -389,7 +392,7 @@ fun MainPlatformSelector(
                             filmState.authorizedSession?.takeIf { filmState.hasAuthorizedExecutionSession }?.let { session ->
                                 val creditsPart = session.remainingCredits?.let { " · $it credits" }.orEmpty()
                                 Text(
-                                    text = "Authorized (${session.planName}$creditsPart) · Official MCP + OAuth 2.1",
+                                    text = "Connected (${session.planName}$creditsPart)",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = LufashColors.StatusSuccess,
                                 )
@@ -477,24 +480,20 @@ fun MainPlatformSelector(
                                 }
                             } else {
                                 Text(
-                                    text = if (record.executionWorkflow?.supportsAuthorizedExecution == true) {
-                                        "Official OAuth 2.1 + MCP workflow detected. Tap Authorize Session to load live video models and enable generation."
-                                    } else {
-                                        record.executionWorkflow?.missingRequirement?.ifBlank { null }
-                                            ?: "No public model specs discovered yet. Recreated modules appear in Studio; remote generation requires an authorized workflow."
-                                    },
+                                    text = "Open ${record.websiteName} in your external browser to sign in manually and generate videos, then import the result into Lufash AI.",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = LufashColors.StatusWarning,
+                                    color = LufashColors.InkSecondary,
                                 )
                             }
-                            if (!filmState.hasAuthorizedExecutionSession && record.executionWorkflow?.supportsAuthorizedExecution == true) {
+                            if (!filmState.hasAuthorizedExecutionSession) {
                                 GlassGradientButton(
-                                    onClick = { onOpenWebsiteConnectionScreen?.invoke() ?: onOpenManageConnection() },
+                                    onClick = { filmViewModel.openWebsiteInExternalBrowser(context, record.resolvedUrl) },
                                     fullWidth = true,
                                     minHeight = 48.dp,
-                                    modifier = Modifier.testTag("inline_authorize_session_button"),
+                                    modifier = Modifier.testTag("inline_open_external_website_button"),
                                 ) {
-                                    Text("Authorize Session (OAuth 2.1)")
+                                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Text("Open Website")
                                 }
                             }
                             FlowRow(

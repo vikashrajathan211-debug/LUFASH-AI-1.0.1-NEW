@@ -12,6 +12,7 @@ import com.lufash.ai.filmstudio.model.FilmStudioJob
 import com.lufash.ai.filmstudio.model.FilmStudioModel
 import com.lufash.ai.filmstudio.model.FilmStudioProjectItem
 import com.lufash.ai.filmstudio.model.LiveProcessingJob
+import com.lufash.ai.filmstudio.model.ManagedWebsiteEntry
 import com.lufash.ai.filmstudio.model.ModelTimingRecord
 import com.lufash.ai.filmstudio.model.PendingMcpOAuthSession
 import com.lufash.ai.filmstudio.model.ProviderConnection
@@ -110,6 +111,14 @@ class SecureCredentialStore(context: Context) {
         val raw = prefs.getString(KEY_WEBSITE_RECORD, null) ?: return null
         return runCatching { json.decodeFromString<WebsiteConnectionRecord>(raw) }.getOrNull()
     }
+
+    fun saveManagedWebsites(entries: List<ManagedWebsiteEntry>) {
+        runCatching {
+            prefs.edit().putString(KEY_MANAGED_WEBSITES, json.encodeToString(entries.take(50))).apply()
+        }
+    }
+
+    fun loadManagedWebsites(): List<ManagedWebsiteEntry> = decodeList(KEY_MANAGED_WEBSITES)
 
     fun saveReferenceImagesDraft(items: List<FilmStudioImageItem>) {
         runCatching {
@@ -346,6 +355,7 @@ class SecureCredentialStore(context: Context) {
 
         const val KEY_CONNECTION = "connection_meta"
         const val KEY_WEBSITE_RECORD = "website_connection_record_v2"
+        const val KEY_MANAGED_WEBSITES = "managed_websites_v1"
         const val KEY_DRAFT_REFS = "draft_reference_images_v2"
         const val KEY_DRAFT_FIRST_FRAME = "draft_first_frame_v2"
         const val KEY_DRAFT_LAST_FRAME = "draft_last_frame_v2"

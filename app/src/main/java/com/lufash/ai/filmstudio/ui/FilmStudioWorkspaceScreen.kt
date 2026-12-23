@@ -197,7 +197,7 @@ fun FilmStudioWorkspaceScreen(
                     onDismissJob = { viewModel.dismissLiveJob(it) },
                 )
 
-                // Show active authorized execution session or honest missing-requirement notice
+                // Show active connected execution badge if present (no API/MCP warning cards)
                 if (state.websiteRecord != null) {
                     val session = state.authorizedSession
                     if (state.hasAuthorizedExecutionSession && session != null) {
@@ -205,23 +205,9 @@ fun FilmStudioWorkspaceScreen(
                         val resText = if (session.resolutionLimit.isNotBlank()) " · max ${session.resolutionLimit}" else ""
                         GlassCard(variant = GlassCardVariant.Active, contentPadding = PaddingValues(14.dp)) {
                             Text(
-                                text = "Authorized on ${state.websiteRecord.websiteName} (${session.planName}$creditsText$resText). Video generation executes directly on ${state.websiteRecord.websiteName}'s official MCP server.",
+                                text = "Connected to ${state.websiteRecord.websiteName} (${session.planName}$creditsText$resText).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = LufashColors.StatusSuccess,
-                            )
-                        }
-                    } else {
-                        val workflow = state.websiteRecord.executionWorkflow
-                        GlassCard(variant = GlassCardVariant.Warning, contentPadding = PaddingValues(14.dp)) {
-                            Text(
-                                text = if (workflow?.supportsAuthorizedExecution == true) {
-                                    "Official OAuth 2.1 + MCP workflow detected on ${state.websiteRecord.websiteName}. Authorize your session in Website Connection to enable real video generation."
-                                } else {
-                                    workflow?.missingRequirement?.ifBlank { null }
-                                        ?: "Recreated from public scan of ${state.websiteRecord.websiteName}. Remote video generation is unavailable because no authorized execution workflow was detected."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = LufashColors.StatusWarning,
                             )
                         }
                     }

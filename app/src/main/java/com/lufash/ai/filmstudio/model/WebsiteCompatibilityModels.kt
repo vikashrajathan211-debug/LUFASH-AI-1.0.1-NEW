@@ -261,3 +261,13 @@ data class WebsiteConnectionRecord(
         get() = integrationPhase == NativeIntegrationPhase.NATIVE_INTEGRATION_COMPLETE ||
             integrationPhase == NativeIntegrationPhase.MODELS_DISCOVERED
 }
+
+@Serializable
+data class ManagedWebsiteEntry(
+    val id: String,
+    val name: String,
+    val url: String,
+    val username: String = "",
+    val addedAtMillis: Long = System.currentTimeMillis(),
+)
+

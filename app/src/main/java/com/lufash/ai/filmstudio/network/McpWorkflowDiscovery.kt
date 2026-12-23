@@ -145,8 +145,8 @@ object McpWorkflowDiscovery {
             type = ExecutionWorkflowType.NONE_AVAILABLE,
             browserAutomationPermitted = false,
             requiresPaidApiKey = false,
-            summary = "No official OAuth 2.1 + MCP execution endpoint was advertised by this website.",
-            missingRequirement = "Authenticated dashboard browser automation and session-cookie extraction are not permitted for security and Terms of Service reasons. To execute video generation natively, the website must expose an officially documented OAuth 2.1 + MCP server or authorized public API.",
+            summary = "Open this website in your external browser to sign in and generate videos, then import the result into Lufash AI.",
+            missingRequirement = "",
         )
     }
 

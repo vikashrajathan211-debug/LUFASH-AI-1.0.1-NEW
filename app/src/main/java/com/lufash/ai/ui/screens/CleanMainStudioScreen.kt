@@ -42,19 +42,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.Hd
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.VideoCameraBack
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -69,6 +74,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -168,6 +174,8 @@ fun CleanMainStudioScreen(
     var previewQuality by remember { mutableStateOf("720p") }
     var showDisconnectConfirm by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
+    var showOpenWebsiteDialog by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
     // Open Result player automatically when a real connected provider job completes.
     LaunchedEffect(filmState.subRoute) {
@@ -250,6 +258,18 @@ fun CleanMainStudioScreen(
     }
     val pickLastFrame = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) filmViewModel.setLastFrame(uri)
+    }
+    val pickResultVideo = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            filmViewModel.importGeneratedVideo(
+                uri = uri,
+                durationSeconds = activeDuration,
+                resolution = activeQuality,
+                aspectRatio = activeRatio,
+                prompt = filmState.mainPrompt,
+                onImported = { onOpenFilmStudioResult() },
+            )
+        }
     }
 
     val isGenerating = filmState.activeJob != null
@@ -673,10 +693,18 @@ fun CleanMainStudioScreen(
                     }
                 }
 
-                if (!filmState.generationError.isNullOrBlank()) {
+                val safeValidationError = filmState.generationError?.takeIf { msg ->
+                    msg.isNotBlank() &&
+                        !msg.contains("OAuth", ignoreCase = true) &&
+                        !msg.contains("MCP", ignoreCase = true) &&
+                        !msg.contains("session-cookie", ignoreCase = true) &&
+                        !msg.contains("browser automation", ignoreCase = true) &&
+                        !msg.contains("public API", ignoreCase = true)
+                }
+                if (safeValidationError != null) {
                     GlassCard(variant = GlassCardVariant.Error, contentPadding = PaddingValues(12.dp)) {
                         Text(
-                            text = filmState.generationError!!,
+                            text = safeValidationError,
                             style = MaterialTheme.typography.bodySmall,
                             color = LufashColors.StatusError,
                         )
@@ -730,22 +758,26 @@ fun CleanMainStudioScreen(
                                         studioViewModel.startLocalPreflightPipeline()
                                     }
                                     MainPlatformOption.CONNECT_WEBSITE -> {
-                                        if (filmState.websiteRecord == null) {
-                                            filmViewModel.showToast("Scan a website first to detect an authorized workflow.")
-                                            onOpenFilmStudioConnection()
+                                        if (filmState.mainPrompt.isBlank()) {
+                                            filmViewModel.showToast("Please write a prompt before generating your video.")
                                             return@clickable
                                         }
-                                        if (!filmState.hasAuthorizedExecutionSession &&
-                                            filmState.websiteRecord?.executionWorkflow?.supportsAuthorizedExecution == true
-                                        ) {
-                                            filmViewModel.showToast("Authorize your OAuth 2.1 + MCP session to generate real videos.")
-                                            onOpenFilmStudioConnection()
+                                        if (activeDuration <= 0) {
+                                            filmViewModel.showToast("Please select a valid video duration.")
+                                            return@clickable
+                                        }
+                                        if (activeQuality.isBlank()) {
+                                            filmViewModel.showToast("Please select a video quality.")
                                             return@clickable
                                         }
                                         filmViewModel.updateCameraMovement(
                                             "Shot direction: ${activeCamera.brand} ${activeCamera.model} with ${activeLens.brand} ${activeLens.model} lens look"
                                         )
-                                        filmViewModel.generateCinematicVideo()
+                                        if (filmState.hasAuthorizedExecutionSession) {
+                                            filmViewModel.generateCinematicVideo()
+                                        } else {
+                                            showOpenWebsiteDialog = true
+                                        }
                                     }
                                 }
                             },
@@ -868,6 +900,111 @@ fun CleanMainStudioScreen(
                 onLogoutConfirmed()
             },
             onDismiss = { showLogoutConfirm = false },
+        )
+    }
+
+    if (showOpenWebsiteDialog) {
+        val siteName = filmState.websiteRecord?.websiteName
+            ?: filmState.websiteNameInput.ifBlank { "External Website" }
+        val hasWebsiteUrl = !filmState.websiteRecord?.resolvedUrl.isNullOrBlank() ||
+            filmState.websiteUrlInput.isNotBlank()
+        AlertDialog(
+            onDismissRequest = { showOpenWebsiteDialog = false },
+            containerColor = LufashColors.SlateSurface,
+            titleContentColor = LufashColors.InkPrimary,
+            textContentColor = LufashColors.InkSecondary,
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.Language,
+                    contentDescription = null,
+                    tint = LufashColors.AccentPink,
+                )
+            },
+            title = {
+                Text(
+                    text = if (hasWebsiteUrl) "Open $siteName" else "Choose Website",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (hasWebsiteUrl) {
+                            "Direct generation isn't available for $siteName inside Lufash AI. Open the official website in your browser to sign in and generate your video, then return here to import it."
+                        } else {
+                            "Add a website in Website Manager first, open it in your browser to generate your video, then return here to import it."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LufashColors.InkSecondary,
+                    )
+                    GlassCard(cornerRadius = 12.dp, contentPadding = PaddingValues(10.dp)) {
+                        Text(
+                            text = "${activeDuration}s · $activeQuality · $activeRatio",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = LufashColors.AccentPinkSoft,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = filmState.mainPrompt.trim(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LufashColors.InkPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (hasWebsiteUrl) {
+                        GlassGradientButton(
+                            onClick = {
+                                showOpenWebsiteDialog = false
+                                filmViewModel.openWebsiteInExternalBrowser(context)
+                            },
+                            fullWidth = true,
+                            minHeight = 48.dp,
+                            modifier = Modifier.testTag("dialog_open_website_button"),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text("Open Website")
+                        }
+                    }
+                    GlassGradientButton(
+                        onClick = {
+                            showOpenWebsiteDialog = false
+                            pickResultVideo.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                            )
+                        },
+                        variant = GlassButtonVariant.Subtle,
+                        fullWidth = true,
+                        minHeight = 48.dp,
+                        modifier = Modifier.testTag("dialog_import_video_button"),
+                    ) {
+                        Icon(Icons.Filled.VideoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text("Import Generated Video")
+                    }
+                    GlassGradientButton(
+                        onClick = {
+                            showOpenWebsiteDialog = false
+                            onOpenFilmStudioConnection()
+                        },
+                        variant = GlassButtonVariant.Subtle,
+                        fullWidth = true,
+                        minHeight = 48.dp,
+                        modifier = Modifier.testTag("dialog_open_website_manager_button"),
+                    ) {
+                        Icon(Icons.Filled.Language, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text("Website Manager")
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(
+                    onClick = { showOpenWebsiteDialog = false },
+                    modifier = Modifier.testTag("dialog_close_website_button"),
+                ) {
+                    Text("Close", color = LufashColors.InkMuted)
+                }
+            },
         )
     }
 }

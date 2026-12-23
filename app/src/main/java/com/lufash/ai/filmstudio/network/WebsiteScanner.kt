@@ -192,9 +192,9 @@ object WebsiteScanner {
         }.getOrDefault(validUrl.normalizedBaseUrl)
         val executionWorkflow = McpWorkflowDiscovery.discover(baseOrigin, pageResponse.body)
         val authDetail = when {
-            hasAuthorizedSession -> "Authorized session verified for $exactUsername"
-            executionWorkflow.supportsAuthorizedExecution -> "Official OAuth 2.1 + PKCE workflow ready for $exactUsername"
-            else -> "No official OAuth 2.1 session detected — public capabilities only"
+            hasAuthorizedSession -> "Account verified for $exactUsername"
+            executionWorkflow.supportsAuthorizedExecution -> "Direct sign-in ready for $exactUsername"
+            else -> "Sign in manually on the official website in your browser"
         }
         mark(2, ScanStageStatus.COMPLETED, authDetail)
 
@@ -339,9 +339,9 @@ object WebsiteScanner {
             6,
             ScanStageStatus.COMPLETED,
             when {
-                hasAuthorizedSession -> "Authorized MCP generation workflow active"
-                executionWorkflow.supportsAuthorizedExecution -> "OAuth 2.1 + MCP ready — authorize account to execute"
-                else -> "Unavailable — no official generation API advertised"
+                hasAuthorizedSession -> "Direct generation workflow active"
+                executionWorkflow.supportsAuthorizedExecution -> "Direct workflow available — complete sign-in to continue"
+                else -> "Open the official website in your browser to generate videos"
             },
         )
 
@@ -416,11 +416,11 @@ object WebsiteScanner {
             integrationMethod = integrationMethod,
             scanSummary = when {
                 executionWorkflow.supportsAuthorizedExecution ->
-                    "Official OAuth 2.1 + MCP execution workflow discovered at ${executionWorkflow.resourceUrl}. Tap Authorize Execution Session to load your real models, check credits, and generate videos inside Lufash AI — no password, API key, or external dashboard needed."
+                    "Direct generation workflow detected for ${resolvedSiteName}."
                 specModels.isNotEmpty() ->
-                    "Scanned $pagesAnalyzed public page(s) and discovered ${specModels.size} model spec(s) plus $modulesDiscovered module(s). ${executionWorkflow.missingRequirement}"
+                    "Scanned $pagesAnalyzed public page(s) and discovered ${specModels.size} model spec(s) plus $modulesDiscovered module(s). Open the official website to generate videos, then import them here."
                 featuresRecreated > 0 ->
-                    "Scanned $pagesAnalyzed public page(s) and recreated $featuresRecreated module(s) inside Lufash AI. ${executionWorkflow.missingRequirement}"
+                    "Scanned $pagesAnalyzed public page(s) and recreated $featuresRecreated module(s) inside Lufash AI. Open the official website to generate videos, then import them here."
                 initialReport.botProtectionDetected ->
                     "The site returned bot protection / access restrictions. Public scan stopped politely without bypassing controls."
                 else -> initialReport.scanSummary
@@ -429,22 +429,17 @@ object WebsiteScanner {
 
         val readinessReport = IntegrationReadinessReport(
             officialApiSupported = executionWorkflow.supportsAuthorizedExecution || openApiUrl.isNotBlank(),
-            authorizedEmbeddedSupported = false, // Never claims private web UI embedding without explicit provider support
+            authorizedEmbeddedSupported = false,
             authorizedSessionSupported = executionWorkflow.supportsAuthorizedExecution,
             jobStatusRetrievalSupported = executionWorkflow.supportsAuthorizedExecution,
             videoRetrievalSupported = executionWorkflow.supportsAuthorizedExecution,
             notificationsSupported = true,
             readinessSummary = when {
-                hasAuthorizedSession -> "Fully verified for authorized native generation, live status polling, video retrieval & notifications."
-                executionWorkflow.supportsAuthorizedExecution -> "Official OAuth 2.1 + MCP workflow detected. Complete account authorization to unlock live video generation."
-                else -> "Public scan complete. No authorized API or MCP endpoint was advertised for automated video generation."
+                hasAuthorizedSession -> "Ready for direct generation and video playback inside Lufash AI."
+                executionWorkflow.supportsAuthorizedExecution -> "Direct workflow available. Complete sign-in to continue."
+                else -> "Website saved. Open it in your external browser to sign in and generate videos, then import them into Lufash AI."
             },
-            missingCapabilitySummary = when {
-                executionWorkflow.supportsAuthorizedExecution -> ""
-                else -> executionWorkflow.missingRequirement.ifBlank {
-                    "Missing authorized API / OAuth 2.1 + MCP generation, job status, and video retrieval endpoints."
-                }
-            },
+            missingCapabilitySummary = "",
         )
 
         val record = WebsiteConnectionRecord(
@@ -493,8 +488,8 @@ object WebsiteScanner {
             ScanStageStatus.COMPLETED,
             when {
                 modelCatalogDiff?.hasChanges == true -> "Readiness report complete · catalog changes detected"
-                executionWorkflow.supportsAuthorizedExecution -> "Readiness report complete · OAuth 2.1 + MCP supported"
-                else -> "Readiness report complete · $featuresRecreated recreated · $unsupportedFeatures unavailable"
+                executionWorkflow.supportsAuthorizedExecution -> "Readiness report complete"
+                else -> "Ready · Open website in browser & import finished videos"
             },
         )
         emitProgress(

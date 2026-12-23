@@ -104,7 +104,11 @@ fun FilmStudioResultScreen(
                 Text("Generated Result", style = MaterialTheme.typography.titleMedium, color = LufashColors.InkPrimary)
                 Text(job?.modelName ?: "Film Studio", style = MaterialTheme.typography.labelSmall, color = LufashColors.InkMuted)
             }
-            StatusBadge(text = "VERIFIED URL", tone = BadgeTone.Success)
+            val isLocalImport = job?.videoUrl?.let { it.startsWith("file://") || it.startsWith("content://") } == true
+            StatusBadge(
+                text = if (isLocalImport) "IMPORTED VIDEO" else "VERIFIED URL",
+                tone = BadgeTone.Success,
+            )
         }
 
         Box(
@@ -137,8 +141,19 @@ fun FilmStudioResultScreen(
                             .background(LufashColors.VideoStage),
                         contentAlignment = Alignment.Center,
                     ) {
+                        val isLocalVideo = remember(job.videoUrl) {
+                            job.videoUrl.startsWith("file://") || job.videoUrl.startsWith("content://")
+                        }
                         val urlValidation = remember(job.videoUrl) {
-                            com.lufash.ai.filmstudio.network.UrlSecurityValidator.validateHttpsUrl(job.videoUrl)
+                            if (isLocalVideo) {
+                                com.lufash.ai.filmstudio.network.UrlValidationResult.Valid(
+                                    normalizedBaseUrl = job.videoUrl,
+                                    fullUrl = job.videoUrl,
+                                    host = "local",
+                                )
+                            } else {
+                                com.lufash.ai.filmstudio.network.UrlSecurityValidator.validateHttpsUrl(job.videoUrl)
+                            }
                         }
                         if (playbackError != null || urlValidation is com.lufash.ai.filmstudio.network.UrlValidationResult.Invalid) {
                             val invalidReason = (urlValidation as? com.lufash.ai.filmstudio.network.UrlValidationResult.Invalid)?.reason
@@ -148,7 +163,7 @@ fun FilmStudioResultScreen(
                                 modifier = Modifier.padding(16.dp),
                             ) {
                                 Text(
-                                    text = playbackError ?: invalidReason ?: "No valid HTTPS video URL returned.",
+                                    text = playbackError ?: invalidReason ?: "No valid video URL available.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = LufashColors.GlassWhite,
                                     textAlign = TextAlign.Center,
