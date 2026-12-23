@@ -65,6 +65,8 @@ import com.lufash.ai.filmstudio.model.FilmStudioSubRoute
 import com.lufash.ai.filmstudio.notifications.VideoNotificationHelper
 import com.lufash.ai.filmstudio.ui.FilmStudioHostScreen
 import com.lufash.ai.filmstudio.viewmodel.FilmStudioViewModel
+import com.lufash.ai.liquidglass.ui.LiquidGlassBrowserScreen
+import com.lufash.ai.photostudio.ui.PhotoStudioScreen
 import com.lufash.ai.model.GenerationUiState
 import com.lufash.ai.ui.components.BubbleTouchOverlay
 import com.lufash.ai.ui.components.CinematicStudioBackground
@@ -124,6 +126,12 @@ object FilmStudioRoute
 
 @Serializable
 object WelcomeLoginRoute
+
+@Serializable
+data class LiquidGlassBrowserRoute(val initialUrl: String = "")
+
+@Serializable
+object PhotoStudioRoute
 
 class MainActivity : ComponentActivity() {
     private val _oauthCallbackUri = MutableStateFlow<Uri?>(null)
@@ -412,6 +420,12 @@ private fun LufashRootApp(
                             filmViewModel.openNativeStudioOrConnection()
                             navController.navigate(FilmStudioRoute)
                         },
+                        onOpenLiquidGlassBrowser = { url ->
+                            navController.navigate(LiquidGlassBrowserRoute(initialUrl = url))
+                        },
+                        onOpenPhotoStudio = {
+                            navController.navigate(PhotoStudioRoute)
+                        },
                     )
                 }
 
@@ -422,7 +436,26 @@ private fun LufashRootApp(
                         navController.popBackStack()
                     },
                     onOpenSettings = { navController.navigate(ProfileRoute) },
+                    onOpenLiquidGlassBrowser = { url ->
+                        navController.navigate(LiquidGlassBrowserRoute(initialUrl = url))
+                    },
                     filmViewModel = filmViewModel,
+                )
+            }
+
+            composable<LiquidGlassBrowserRoute> { entry ->
+                val args = entry.toRoute<LiquidGlassBrowserRoute>()
+                LiquidGlassBrowserScreen(
+                    initialUrl = args.initialUrl,
+                    savedWebsites = filmState.managedWebsites,
+                    onBack = { navController.popBackStack() },
+                    onShowToast = { filmViewModel.showToast(it) },
+                )
+            }
+
+            composable<PhotoStudioRoute> {
+                PhotoStudioScreen(
+                    onBack = { navController.popBackStack() },
                 )
             }
 

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
@@ -122,6 +123,7 @@ fun FilmStudioConnectionScreen(
     state: FilmStudioUiState,
     viewModel: FilmStudioViewModel,
     onBack: () -> Unit,
+    onOpenLiquidGlassBrowser: (String) -> Unit = {},
 ) {
     val connectivity by viewModel.connectivitySnapshot.collectAsStateWithLifecycle()
     val onlineState by viewModel.onlineConnectionState.collectAsStateWithLifecycle()
@@ -267,6 +269,7 @@ fun FilmStudioConnectionScreen(
                         state = state,
                         textFieldColors = textFieldColors,
                         viewModel = viewModel,
+                        onOpenLiquidGlassBrowser = onOpenLiquidGlassBrowser,
                     )
 
                     ConnectionWizardStep.AUTH -> StepAccountAuth(
@@ -363,6 +366,7 @@ private fun StepWebsiteDetails(
     state: FilmStudioUiState,
     textFieldColors: androidx.compose.material3.TextFieldColors,
     viewModel: FilmStudioViewModel,
+    onOpenLiquidGlassBrowser: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val pickVideoLauncher = rememberLauncherForActivityResult(
@@ -442,6 +446,16 @@ private fun StepWebsiteDetails(
                                 color = LufashColors.InkMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(
+                            onClick = { onOpenLiquidGlassBrowser(entry.url) },
+                            modifier = Modifier.testTag("liquid_glass_saved_website_${entry.id}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = "Open ${entry.name} in Liquid Glass Studio",
+                                tint = LufashColors.AccentViolet,
                             )
                         }
                         IconButton(
@@ -569,14 +583,36 @@ private fun StepWebsiteDetails(
         Spacer(modifier = Modifier.height(16.dp))
         GlassGradientButton(
             onClick = {
+                val targetUrl = state.websiteUrlInput.ifBlank { state.websiteRecord?.resolvedUrl.orEmpty() }
+                if (targetUrl.isNotBlank()) {
+                    viewModel.saveManagedWebsite(
+                        name = state.websiteNameInput,
+                        rawUrl = targetUrl,
+                        username = state.websiteUsernameInput,
+                    )
+                }
+                onOpenLiquidGlassBrowser(targetUrl)
+            },
+            fullWidth = true,
+            minHeight = 52.dp,
+            modifier = Modifier.testTag("open_liquid_glass_studio_button"),
+        ) {
+            Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text("OPEN IN LIQUID GLASS STUDIO")
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        GlassGradientButton(
+            onClick = {
                 viewModel.saveManagedWebsite(
                     name = state.websiteNameInput,
                     rawUrl = state.websiteUrlInput,
                     username = state.websiteUsernameInput,
                 )
             },
+            variant = GlassButtonVariant.Subtle,
             fullWidth = true,
-            minHeight = 52.dp,
+            minHeight = 48.dp,
             modifier = Modifier.testTag("save_website_button"),
         ) {
             Text("SAVE WEBSITE")

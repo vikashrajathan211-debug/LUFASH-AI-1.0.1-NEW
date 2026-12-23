@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -104,6 +105,7 @@ fun MainPlatformSelector(
     modifier: Modifier = Modifier,
     onOpenWebsiteConnectionScreen: (() -> Unit)? = null,
     onOpenConnectedWebsite: (() -> Unit)? = null,
+    onOpenLiquidGlassBrowser: ((String) -> Unit)? = null,
 ) {
     val bubble = LocalBubbleFeedback.current
     val onlineState by filmViewModel.onlineConnectionState.collectAsStateWithLifecycle()
@@ -539,6 +541,17 @@ fun MainPlatformSelector(
                                     Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(15.dp))
                                     Text("Website Manager")
                                 }
+                                if (onOpenLiquidGlassBrowser != null) {
+                                    GlassGradientButton(
+                                        onClick = { onOpenLiquidGlassBrowser(record.resolvedUrl) },
+                                        minHeight = 48.dp,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.testTag("inline_open_liquid_glass_button"),
+                                    ) {
+                                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Text("Liquid Glass Studio")
+                                    }
+                                }
                                 if (onOpenConnectedWebsite != null) {
                                     GlassGradientButton(
                                         onClick = onOpenConnectedWebsite,
@@ -651,6 +664,17 @@ fun MainPlatformSelector(
                                     Text("Scanning Website…")
                                 } else {
                                     Text("CONNECT & SCAN WEBSITE")
+                                }
+                            }
+                            if (onOpenLiquidGlassBrowser != null) {
+                                GlassGradientButton(
+                                    onClick = { onOpenLiquidGlassBrowser(filmState.websiteUrlInput) },
+                                    fullWidth = true,
+                                    minHeight = 48.dp,
+                                    modifier = Modifier.testTag("inline_launch_liquid_glass_studio_button"),
+                                ) {
+                                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Text("Open Liquid Glass Studio")
                                 }
                             }
                             if (onOpenWebsiteConnectionScreen != null) {

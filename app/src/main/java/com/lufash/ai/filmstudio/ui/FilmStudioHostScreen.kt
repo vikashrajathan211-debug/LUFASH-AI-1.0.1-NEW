@@ -38,6 +38,7 @@ import com.lufash.ai.ui.theme.LufashColors
 fun FilmStudioHostScreen(
     onExitToMain: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenLiquidGlassBrowser: (String) -> Unit = {},
     filmViewModel: FilmStudioViewModel = viewModel(),
 ) {
     val state by filmViewModel.uiState.collectAsStateWithLifecycle()
@@ -63,6 +64,7 @@ fun FilmStudioHostScreen(
                     state = state,
                     viewModel = filmViewModel,
                     onBack = onExitToMain,
+                    onOpenLiquidGlassBrowser = onOpenLiquidGlassBrowser,
                 )
             }
 

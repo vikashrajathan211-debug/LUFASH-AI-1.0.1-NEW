@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.Hd
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.VideoCameraBack
 import androidx.compose.material3.CircularProgressIndicator
@@ -142,6 +143,8 @@ fun CleanMainStudioScreen(
     onOpenFilmStudioLibrary: () -> Unit,
     onOpenFilmStudioResult: () -> Unit,
     onOpenConnectedWebsite: () -> Unit = onOpenFilmStudioConnection,
+    onOpenLiquidGlassBrowser: (String) -> Unit = {},
+    onOpenPhotoStudio: () -> Unit = {},
 ) {
     val bubble = LocalBubbleFeedback.current
     val filmState by filmViewModel.uiState.collectAsStateWithLifecycle()
@@ -297,6 +300,14 @@ fun CleanMainStudioScreen(
                 onRequestLogout = { showLogoutConfirm = true },
             )
             GlassIconChipButton(
+                onClick = onOpenPhotoStudio,
+                contentDescription = "Photo Studio (Local AI)",
+                tint = LufashColors.AccentPinkSoft,
+                modifier = Modifier.testTag("main_photo_studio_button"),
+            ) {
+                Icon(Icons.Filled.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
+            }
+            GlassIconChipButton(
                 onClick = onOpenFilmStudioLibrary,
                 contentDescription = "Library",
                 tint = LufashColors.AccentLavender,
@@ -371,6 +382,7 @@ fun CleanMainStudioScreen(
                     onRequestDisconnect = { showDisconnectConfirm = true },
                     onOpenWebsiteConnectionScreen = onOpenFilmStudioConnection,
                     onOpenConnectedWebsite = onOpenConnectedWebsite,
+                    onOpenLiquidGlassBrowser = onOpenLiquidGlassBrowser,
                 )
 
                 // 3. GENERATION MODE (dynamically hides unsupported mode for selected native model)
