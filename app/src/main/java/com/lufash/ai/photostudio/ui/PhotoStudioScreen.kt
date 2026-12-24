@@ -63,6 +63,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun PhotoStudioScreen(
     onBack: () -> Unit,
+    onOpenDriveStorage: () -> Unit = {},
     photoViewModel: PhotoStudioViewModel = viewModel(),
 ) {
     val state by photoViewModel.uiState.collectAsStateWithLifecycle()
@@ -213,7 +214,11 @@ fun PhotoStudioScreen(
                 ) {
                     when (state.activeTab) {
                         PhotoStudioTab.CREATE -> PhotoCreateTab(state = state, viewModel = photoViewModel)
-                        PhotoStudioTab.MODELS -> PhotoModelsTab(state = state, viewModel = photoViewModel)
+                        PhotoStudioTab.MODELS -> PhotoModelsTab(
+                            state = state,
+                            viewModel = photoViewModel,
+                            onOpenDriveStorage = onOpenDriveStorage,
+                        )
                         PhotoStudioTab.EDIT -> PhotoEditTab(state = state, viewModel = photoViewModel)
                         PhotoStudioTab.CHARACTERS -> PhotoCharactersTab(state = state, viewModel = photoViewModel)
                         PhotoStudioTab.GALLERY -> PhotoGalleryTab(state = state, viewModel = photoViewModel)

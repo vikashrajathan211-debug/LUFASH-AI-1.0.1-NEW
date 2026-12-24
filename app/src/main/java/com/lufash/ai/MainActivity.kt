@@ -65,6 +65,7 @@ import com.lufash.ai.filmstudio.model.FilmStudioSubRoute
 import com.lufash.ai.filmstudio.notifications.VideoNotificationHelper
 import com.lufash.ai.filmstudio.ui.FilmStudioHostScreen
 import com.lufash.ai.filmstudio.viewmodel.FilmStudioViewModel
+import com.lufash.ai.drivestorage.ui.GoogleDriveStorageScreen
 import com.lufash.ai.liquidglass.ui.LiquidGlassBrowserScreen
 import com.lufash.ai.photostudio.ui.PhotoStudioScreen
 import com.lufash.ai.model.GenerationUiState
@@ -132,6 +133,9 @@ data class LiquidGlassBrowserRoute(val initialUrl: String = "")
 
 @Serializable
 object PhotoStudioRoute
+
+@Serializable
+object GoogleDriveStorageRoute
 
 class MainActivity : ComponentActivity() {
     private val _oauthCallbackUri = MutableStateFlow<Uri?>(null)
@@ -456,6 +460,18 @@ private fun LufashRootApp(
             composable<PhotoStudioRoute> {
                 PhotoStudioScreen(
                     onBack = { navController.popBackStack() },
+                    onOpenDriveStorage = { navController.navigate(GoogleDriveStorageRoute) },
+                )
+            }
+
+            composable<GoogleDriveStorageRoute> {
+                GoogleDriveStorageScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenPhotoStudio = {
+                        navController.navigate(PhotoStudioRoute) {
+                            launchSingleTop = true
+                        }
+                    },
                 )
             }
 
@@ -495,6 +511,7 @@ private fun LufashRootApp(
                     onOpenLocalModels = { navController.navigate(LocalModelsRoute) },
                     onOpenDeviceCompatibility = { navController.navigate(DeviceCompatibilityRoute) },
                     onOpenLogin = { navController.navigate(LoginRoute) },
+                    onOpenDriveStorage = { navController.navigate(GoogleDriveStorageRoute) },
                 )
             }
 

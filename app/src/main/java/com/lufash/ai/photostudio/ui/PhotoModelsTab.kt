@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
@@ -57,6 +58,7 @@ import java.util.Locale
 fun PhotoModelsTab(
     state: PhotoStudioUiState,
     viewModel: PhotoStudioViewModel,
+    onOpenDriveStorage: () -> Unit = {},
 ) {
     val p = LocalPhotoGlass.current
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -135,13 +137,26 @@ fun PhotoModelsTab(
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = { viewModel.refreshDeviceAndModels() },
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("photo_rescan_device"),
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (state.isScanningDevice) "Scanning…" else "Re-Scan Device")
+                    OutlinedButton(
+                        onClick = { viewModel.refreshDeviceAndModels() },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("photo_rescan_device"),
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (state.isScanningDevice) "Scanning…" else "Re-Scan Device")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenDriveStorage,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("photo_open_drive_storage"),
+                    ) {
+                        Icon(Icons.Filled.Cloud, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Google Drive Storage")
+                    }
                 }
             }
 
@@ -224,6 +239,17 @@ fun PhotoModelsTab(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         when {
+                            entry.id == "drive_cached_onnx" && runtime.status != ModelInstallStatus.INSTALLED -> {
+                                Button(
+                                    onClick = onOpenDriveStorage,
+                                    colors = ButtonDefaults.buttonColors(containerColor = p.accentPrimary),
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("photo_manage_drive_model"),
+                                ) {
+                                    Icon(Icons.Filled.Cloud, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Open Google Drive Storage", color = Color.White)
+                                }
+                            }
                             entry.isCustomImport && runtime.status != ModelInstallStatus.INSTALLED -> {
                                 Button(
                                     onClick = { folderPicker.launch(null) },

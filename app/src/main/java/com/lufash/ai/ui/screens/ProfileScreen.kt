@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
@@ -87,6 +88,7 @@ fun ProfileScreen(
     onOpenLocalModels: () -> Unit,
     onOpenDeviceCompatibility: () -> Unit,
     onOpenLogin: () -> Unit,
+    onOpenDriveStorage: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var notifStatus by remember {
@@ -398,6 +400,13 @@ fun ProfileScreen(
                             subtitle = "${state.installedModels.size} weight record(s) · SHA-256 verification",
                             testTag = "profile_open_models_card",
                             onClick = onOpenLocalModels,
+                        )
+                        SettingsNavCard(
+                            icon = Icons.Filled.Cloud,
+                            title = "Storage → Google Drive Model Storage",
+                            subtitle = "Optional SAF cloud model library & smart local cache",
+                            testTag = "profile_open_drive_storage_card",
+                            onClick = onOpenDriveStorage,
                         )
                         SettingsNavCard(
                             icon = Icons.Filled.Memory,
